@@ -1,0 +1,397 @@
+import 'package:flutter/material.dart';
+
+import '../models/flashcard.dart';
+import '../models/flashcard_set.dart';
+import '../models/study_session_result.dart';
+
+/// Centralny magazyn danych demonstracyjnych w pamięci aplikacji (Etap 2).
+///
+/// Implementuje `ChangeNotifier`, dzięki czemu wszelkie modyfikacje
+/// zestawów, fiszek i wyników nauki natychmiast aktualizują wszystkie ekrany.
+class FlashcardStore extends ChangeNotifier {
+  FlashcardStore({List<FlashcardSet>? initialSets})
+      : _sets = initialSets ?? _createDefaultSets();
+
+  final List<FlashcardSet> _sets;
+  StudySessionResult? _lastSessionResult;
+
+  /// Wszystkie zestawy fiszek (niemutowalny widok).
+  List<FlashcardSet> get sets => List.unmodifiable(_sets);
+
+  /// Wynik ostatniej sesji nauki (jeśli przeprowadzono).
+  StudySessionResult? get lastSessionResult => _lastSessionResult;
+
+  /// Łączna liczba zestawów.
+  int get totalSets => _sets.length;
+
+  /// Łączna liczba fiszek we wszystkich zestawach.
+  int get totalCards => _sets.fold(0, (sum, s) => sum + s.totalCards);
+
+  /// Łączna liczba opanowanych fiszek.
+  int get totalMastered => _sets.fold(0, (sum, s) => sum + s.masteredCards);
+
+  /// Łączna liczba fiszek do powtórzenia.
+  int get totalToRepeat => totalCards - totalMastered;
+
+  /// Łączny procent opanowania materiału (0.0 – 1.0).
+  double get overallMasteryPercent =>
+      totalCards == 0 ? 0.0 : totalMastered / totalCards;
+
+  /// Zaokrąglony ogólny procent opanowania (0 – 100).
+  int get overallMasteryPercentRounded =>
+      (overallMasteryPercent * 100).round();
+
+  /// Zestaw ostatnio używany lub pierwszy na liście.
+  FlashcardSet? get lastUsedSet {
+    if (_sets.isEmpty) return null;
+    final sorted = List<FlashcardSet>.from(_sets)
+      ..sort((a, b) {
+        if (a.lastStudied == null && b.lastStudied == null) return 0;
+        if (a.lastStudied == null) return 1;
+        if (b.lastStudied == null) return -1;
+        return b.lastStudied!.compareTo(a.lastStudied!);
+      });
+    return sorted.first;
+  }
+
+  /// Zwraca zestaw o podanym [id], lub `null` jeśli nie istnieje.
+  FlashcardSet? getSetById(String id) {
+    try {
+      return _sets.firstWhere((s) => s.id == id);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ── Operacje na zestawach ──────────────────────────────────────────────
+
+  /// Dodaje nowy zestaw fiszek.
+  void addSet(FlashcardSet set) {
+    _sets.insert(0, set);
+    notifyListeners();
+  }
+
+  /// Aktualizuje istniejący zestaw.
+  void updateSet(FlashcardSet updatedSet) {
+    final index = _sets.indexWhere((s) => s.id == updatedSet.id);
+    if (index != -1) {
+      _sets[index] = updatedSet;
+      notifyListeners();
+    }
+  }
+
+  /// Usuwa zestaw o podanym [setId].
+  void deleteSet(String setId) {
+    _sets.removeWhere((s) => s.id == setId);
+    if (_lastSessionResult?.setId == setId) {
+      _lastSessionResult = null;
+    }
+    notifyListeners();
+  }
+
+  // ── Operacje na fiszkach ───────────────────────────────────────────────
+
+  /// Dodaje nową fiszkę do wskazanego zestawu.
+  void addCard(String setId, Flashcard card) {
+    final set = getSetById(setId);
+    if (set != null) {
+      set.cards.add(card);
+      notifyListeners();
+    }
+  }
+
+  /// Aktualizuje dane fiszki w zestawie.
+  void updateCard(String setId, Flashcard updatedCard) {
+    final set = getSetById(setId);
+    if (set != null) {
+      final index = set.cards.indexWhere((c) => c.id == updatedCard.id);
+      if (index != -1) {
+        set.cards[index] = updatedCard;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Usuwa fiszkę o podanym [cardId] z zestawu.
+  void deleteCard(String setId, String cardId) {
+    final set = getSetById(setId);
+    if (set != null) {
+      set.cards.removeWhere((c) => c.id == cardId);
+      notifyListeners();
+    }
+  }
+
+  /// Przełącza stan opanowania pojedynczej fiszki.
+  void toggleCardMastery(String setId, String cardId) {
+    final set = getSetById(setId);
+    if (set != null) {
+      final card = set.cards.firstWhere((c) => c.id == cardId);
+      card.isMastered = !card.isMastered;
+      notifyListeners();
+    }
+  }
+
+  // ── Rejestracja wyniku nauki ───────────────────────────────────────────
+
+  /// Zapisuje wynik ukończonej sesji nauki i aktualizuje stan opanowania fiszek.
+  void recordSessionResult(
+    StudySessionResult result,
+    Map<String, bool> cardMasteryUpdates,
+  ) {
+    _lastSessionResult = result;
+    final set = getSetById(result.setId);
+    if (set != null) {
+      set.lastStudied = result.completedAt;
+      cardMasteryUpdates.forEach((cardId, isMastered) {
+        try {
+          final card = set.cards.firstWhere((c) => c.id == cardId);
+          card.isMastered = isMastered;
+        } catch (_) {}
+      });
+    }
+    notifyListeners();
+  }
+
+  // ── Domyślne dane demonstracyjne ───────────────────────────────────────
+
+  static List<FlashcardSet> _createDefaultSets() {
+    return [
+      FlashcardSet(
+        id: '1',
+        name: 'Angielski – Poziom B2',
+        description: 'Zaawansowane słownictwo i przydatne idiomy na poziomie B2.',
+        category: FlashcardCategory.languages,
+        color: const Color(0xFF4F46E5),
+        icon: Icons.translate_rounded,
+        lastStudied: DateTime.now().subtract(const Duration(hours: 2)),
+        cards: [
+          Flashcard(
+            id: '101',
+            question: 'Co oznacza idiom „hit the nail on the head”?',
+            answer: 'Trafić w samo sedno sprawy lub idealnie opisać problem.',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '102',
+            question: 'Jak przetłumaczysz słowo „resilience”?',
+            answer: 'Odporność psychiczna, sprężystość, zdolność do szybkiej regeneracji po trudnościach.',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '103',
+            question: 'Co oznacza przymiotnik „ambiguous”?',
+            answer: 'Niejednoznaczny, dwuznaczny, trudny do jednoznacznej interpretacji.',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '104',
+            question: 'Jaka jest różnica w użyciu między „advice” a „advise”?',
+            answer: '„Advice” to rzeczownik niepoliczalny (rada), a „advise” to czasownik (radzić, doradzać).',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '105',
+            question: 'Co oznacza zwrot „bite the bullet”?',
+            answer: 'Zacisnąć zęby i zmierzyć się z nieuniknioną, trudną sytuacją.',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '106',
+            question: 'Jak przetłumaczysz przysłówek „comprehensively”?',
+            answer: 'Kompleksowo, wyczerpująco, wszechstronnie.',
+            isMastered: false,
+          ),
+        ],
+      ),
+      FlashcardSet(
+        id: '2',
+        name: 'Matematyka – Wzory',
+        description: 'Kluczowe wzory z geometrii, algebry i analizy matematycznej.',
+        category: FlashcardCategory.science,
+        color: const Color(0xFF059669),
+        icon: Icons.functions_rounded,
+        lastStudied: DateTime.now().subtract(const Duration(days: 1)),
+        cards: [
+          Flashcard(
+            id: '201',
+            question: 'Jaki jest wzór na pole koła?',
+            answer: 'P = π * r²',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '202',
+            question: 'Jak brzmi twierdzenie Pitagorasa?',
+            answer: 'W trójkącie prostokątnym: a² + b² = c² (suma kwadratów przyprostokątnych równa się kwadratowi przeciwprostokątnej).',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '203',
+            question: 'Podaj wzór na wyróżnik równania kwadratowego (deltę).',
+            answer: 'Δ = b² - 4ac',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '204',
+            question: 'Jaki jest wzór na pole trójkąta dowolnego?',
+            answer: 'P = (a * h) / 2',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '205',
+            question: 'Ile wynosi suma kątów wewnętrznych w dowolnym trójkącie?',
+            answer: '180 stopni (π radianów)',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '206',
+            question: 'Ile wynosi pochodna funkcji f(x) = x²?',
+            answer: 'f\'(x) = 2x',
+            isMastered: false,
+          ),
+        ],
+      ),
+      FlashcardSet(
+        id: '3',
+        name: 'Historia Polski',
+        description: 'Najważniejsze daty i wydarzenia od początków państwa do XX wieku.',
+        category: FlashcardCategory.history,
+        color: const Color(0xFFDC2626),
+        icon: Icons.history_edu_rounded,
+        lastStudied: DateTime.now().subtract(const Duration(days: 3)),
+        cards: [
+          Flashcard(
+            id: '301',
+            question: 'W którym roku odbył się Chrzest Polski?',
+            answer: '966 rok (przyjęty przez Mieszka I)',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '302',
+            question: 'Kiedy rozegrała się słynna Bitwa pod Grunwaldem?',
+            answer: '15 lipca 1410 roku (zwycięstwo wojsk polsko-litewskich nad Krzyżakami)',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '303',
+            question: 'W którym roku Sejm Czteroletni uchwalił Konstytucję 3 Maja?',
+            answer: '1791 rok (pierwsza w Europie, druga na świecie nowoczesna konstytucja)',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '304',
+            question: 'Kiedy Polska odzyskała niepodległość po 123 latach zaborów?',
+            answer: '11 listopada 1918 roku',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '305',
+            question: 'Kto był pierwszym koronowanym królem Polski i w którym roku?',
+            answer: 'Bolesław I Chrobry, koronowany w 1025 roku w Gnieźnie.',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '306',
+            question: 'Kiedy wybuchło Powstanie Warszawskie?',
+            answer: '1 sierpnia 1944 roku o godzinie 17:00 (Godzina „W”).',
+            isMastered: false,
+          ),
+        ],
+      ),
+      FlashcardSet(
+        id: '4',
+        name: 'Informatyka – Podstawy',
+        description: 'Fundamenty programowania, sieci, architektury i baz danych.',
+        category: FlashcardCategory.it,
+        color: const Color(0xFF7C3AED),
+        icon: Icons.code_rounded,
+        lastStudied: DateTime.now().subtract(const Duration(days: 5)),
+        cards: [
+          Flashcard(
+            id: '401',
+            question: 'Co oznacza skrót CPU i jaka jest jego rola?',
+            answer: 'Central Processing Unit – jednostka centralna odpowiedzialna za wykonywanie instrukcji programów.',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '402',
+            question: 'Czym różni się pamięć RAM od pamięci masowej (SSD/HDD)?',
+            answer: 'RAM to pamięć operacyjna, ulotna i szybka. Dysk SSD/HDD przechowuje dane w sposób trwały.',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '403',
+            question: 'Co oznacza notacja O(1) w analizie złożoności algorytmów?',
+            answer: 'Złożoność stała – czas wykonania operacji nie zależy od rozmiaru danych wejściowych.',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '404',
+            question: 'Czym jest StatelessWidget we frameworku Flutter?',
+            answer: 'Widgetem niezmiennym, który nie przechowuje mutowalnego stanu i opisuje część interfejsu wyłącznie na podstawie konfiguracji.',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '405',
+            question: 'Co oznacza protokół HTTP i do czego służy?',
+            answer: 'Hypertext Transfer Protocol – protokół warstwy aplikacji służący do przesyłania dokumentów hipertekstowych w sieci Web.',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '406',
+            question: 'Jaką rolę pełnią indeksy w relacyjnych bazach danych?',
+            answer: 'Przyspieszają operacje wyszukiwania i filtrowania danych kosztem dodatkowego miejsca na dysku oraz dłuższego zapisu.',
+            isMastered: false,
+          ),
+        ],
+      ),
+      FlashcardSet(
+        id: '5',
+        name: 'Geografia – Stolice świata',
+        description: 'Stolice państw ze wszystkich kontynentów.',
+        category: FlashcardCategory.geography,
+        color: const Color(0xFF0891B2),
+        icon: Icons.public_rounded,
+        lastStudied: DateTime.now().subtract(const Duration(days: 7)),
+        cards: [
+          Flashcard(
+            id: '501',
+            question: 'Jaka jest stolica Kanady?',
+            answer: 'Ottawa',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '502',
+            question: 'Jaka jest stolica Australii?',
+            answer: 'Canberra (nie Sydney ani Melbourne)',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '503',
+            question: 'Jaka jest stolica Japonii?',
+            answer: 'Tokio',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: '504',
+            question: 'Jaka jest stolica Brazylii?',
+            answer: 'Brasília (nie Rio de Janeiro ani São Paulo)',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '505',
+            question: 'Jaka jest stolica Islandii?',
+            answer: 'Reykjavík',
+            isMastered: false,
+          ),
+          Flashcard(
+            id: '506',
+            question: 'Jaka jest stolica Egiptu?',
+            answer: 'Kair',
+            isMastered: true,
+          ),
+        ],
+      ),
+    ];
+  }
+}
+

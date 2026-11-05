@@ -1,105 +1,246 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../data/flashcard_provider.dart';
+import '../../../models/flashcard_set.dart';
+import '../../sets/presentation/set_detail_screen.dart';
+import '../../sets/presentation/set_form_screen.dart';
+import '../../study/presentation/study_screen.dart';
 
-/// Ekran startowy aplikacji FlashLearn.
-///
-/// Wyświetla powitalny widok z ikoną nauki, nagłówkiem
-/// i informacją o miejscu przyszłej listy zestawów fiszek.
+/// Ekran główny aplikacji FlashLearn (zakładka „Start”).
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({
+    super.key,
+    this.onNavigateToSets,
+  });
+
+  /// Wywoływane po kliknięciu „Zobacz wszystkie” w sekcji „Moje zestawy”.
+  final VoidCallback? onNavigateToSets;
+
+  void _openSetDetail(BuildContext context, FlashcardSet set) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SetDetailScreen(setId: set.id),
+      ),
+    );
+  }
+
+  void _startStudy(BuildContext context, FlashcardSet set) {
+    if (set.cards.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Dodaj fiszki do zestawu, aby rozpocząć naukę.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StudyScreen(setId: set.id),
+      ),
+    );
+  }
+
+  void _openAddSet(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => const SetFormScreen(),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final textTheme = theme.textTheme;
-    final size = MediaQuery.sizeOf(context);
+
+    final store = FlashcardProvider.of(context);
+    final lastSet = store.lastUsedSet;
+    final allSets = store.sets;
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          AppConstants.appName,
-          style: theme.appBarTheme.titleTextStyle,
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: AppConstants.paddingSmall),
-            child: IconButton(
-              icon: const Icon(Icons.brightness_6_rounded),
-              tooltip: 'Zmień motyw',
-              onPressed: () {
-                // Zmiana motywu zostanie dodana w kolejnych etapach
-              },
+      backgroundColor: colorScheme.surface,
+      body: CustomScrollView(
+        physics: const BouncingScrollPhysics(),
+        slivers: [
+          // ── Pinned AppBar ──────────────────────────────────────────────
+          SliverAppBar(
+            pinned: true,
+            floating: false,
+            elevation: 0,
+            scrolledUnderElevation: 2,
+            backgroundColor: colorScheme.surface,
+            title: Text(
+              'FlashLearn',
+              style: textTheme.titleLarge?.copyWith(
+                color: colorScheme.primary,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+              ),
             ),
+            actions: [
+              IconButton(
+                icon: Icon(
+                  Icons.notifications_none_rounded,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                tooltip: 'Powiadomienia',
+                onPressed: () {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Brak nowych powiadomień.'),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
+            ],
           ),
-        ],
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
-          child: Padding(
+
+          // ── Główna zawartość ───────────────────────────────────────────
+          SliverPadding(
             padding: const EdgeInsets.symmetric(
               horizontal: AppConstants.paddingLarge,
-              vertical: AppConstants.paddingMedium,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: AppConstants.paddingMedium),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate([
+                const SizedBox(height: 12),
 
-                // --- Sekcja powitalna ---
+                // Baner powitalny użytkownika
                 _WelcomeBanner(
                   colorScheme: colorScheme,
                   textTheme: textTheme,
-                  screenWidth: size.width,
                 ),
+                const SizedBox(height: 24),
 
-                const SizedBox(height: AppConstants.paddingXL),
-
-                // --- Statystyki (puste, placeholder) ---
-                _StatsRow(colorScheme: colorScheme, textTheme: textTheme),
-
-                const SizedBox(height: AppConstants.paddingXL),
-
-                // --- Sekcja zestawów fiszek ---
-                Text(
-                  'Twoje zestawy fiszek',
-                  style: textTheme.titleLarge?.copyWith(
-                    color: colorScheme.onSurface,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: AppConstants.paddingMedium),
-
-                _EmptyFlashcardsPlaceholder(
+                // Podsumowanie nauki – kafelki statystyk
+                _StatsSummaryRow(
+                  totalSets: store.totalSets,
+                  totalCards: store.totalCards,
+                  totalMastered: store.totalMastered,
                   colorScheme: colorScheme,
                   textTheme: textTheme,
                 ),
+                const SizedBox(height: 28),
 
-                const SizedBox(height: AppConstants.paddingLarge),
-              ],
+                // Sekcja: Kontynuuj naukę
+                if (lastSet != null) ...[
+                  _SectionHeader(
+                    title: 'Kontynuuj naukę',
+                    colorScheme: colorScheme,
+                    textTheme: textTheme,
+                  ),
+                  const SizedBox(height: 12),
+                  _ContinueLearningCard(
+                    set: lastSet,
+                    colorScheme: colorScheme,
+                    textTheme: textTheme,
+                    onTap: () => _openSetDetail(context, lastSet),
+                    onStartStudy: () => _startStudy(context, lastSet),
+                  ),
+                  const SizedBox(height: 28),
+                ],
+
+                // Sekcja: Moje zestawy
+                _SectionHeader(
+                  title: 'Moje zestawy',
+                  colorScheme: colorScheme,
+                  textTheme: textTheme,
+                  trailing: TextButton(
+                    onPressed: onNavigateToSets,
+                    child: Text(
+                      'Zobacz wszystkie',
+                      style: TextStyle(
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Karty przykładowych zestawów (3 najnowsze / najpopularniejsze)
+                if (allSets.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(24),
+                    decoration: BoxDecoration(
+                      color: colorScheme.surfaceContainerLowest,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: colorScheme.outlineVariant.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.collections_bookmark_outlined,
+                          size: 44,
+                          color: colorScheme.outlineVariant,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Brak utworzonych zestawów',
+                          style: textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Kliknij przycisk poniżej, aby dodać swój pierwszy zestaw fiszek.',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  ...allSets.take(3).map(
+                    (set) => _FlashcardSetCard(
+                      set: set,
+                      colorScheme: colorScheme,
+                      textTheme: textTheme,
+                      onTap: () => _openSetDetail(context, set),
+                    ),
+                  ),
+
+                const SizedBox(height: 16),
+
+                // Przycisk dodawania zestawu
+                _AddSetButton(
+                  colorScheme: colorScheme,
+                  textTheme: textTheme,
+                  onPressed: () => _openAddSet(context),
+                ),
+
+                const SizedBox(height: 48),
+              ]),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// Widget: Baner powitalny
+// Baner powitalny użytkownika
 // ---------------------------------------------------------------------------
 class _WelcomeBanner extends StatelessWidget {
   const _WelcomeBanner({
     required this.colorScheme,
     required this.textTheme,
-    required this.screenWidth,
   });
 
   final ColorScheme colorScheme;
   final TextTheme textTheme;
-  final double screenWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -107,23 +248,11 @@ class _WelcomeBanner extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(AppConstants.paddingLarge),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            colorScheme.primary,
-            colorScheme.primary.withValues(alpha: 0.7),
-            colorScheme.secondary.withValues(alpha: 0.9),
-          ],
+        color: colorScheme.primaryContainer.withValues(alpha: 0.4),
+        borderRadius: BorderRadius.circular(AppConstants.radiusLarge),
+        border: Border.all(
+          color: colorScheme.primary.withValues(alpha: 0.12),
         ),
-        borderRadius: BorderRadius.circular(AppConstants.radiusXL),
-        boxShadow: [
-          BoxShadow(
-            color: colorScheme.primary.withValues(alpha: 0.3),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
-          ),
-        ],
       ),
       child: Row(
         children: [
@@ -131,27 +260,48 @@ class _WelcomeBanner extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Witaj w FlashLearn!',
-                  style: textTheme.headlineMedium?.copyWith(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
-                  ),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.waving_hand_rounded,
+                      size: 16,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Witaj w FlashLearn!',
+                      style: textTheme.titleMedium?.copyWith(
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 6),
                 Text(
                   'Ucz się skuteczniej dzięki własnym fiszkom.',
-                  style: textTheme.bodyLarge?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.9),
-                    height: 1.5,
+                  style: textTheme.bodyMedium?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                    height: 1.4,
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: AppConstants.paddingMedium),
-          _AnimatedBookIcon(),
+          const SizedBox(width: 12),
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              Icons.school_rounded,
+              color: colorScheme.primary,
+              size: 26,
+            ),
+          ),
         ],
       ),
     );
@@ -159,64 +309,20 @@ class _WelcomeBanner extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Widget: Ikona nauki z animacją
+// Podsumowanie nauki: Zestawy, Fiszki, Opanowane
 // ---------------------------------------------------------------------------
-class _AnimatedBookIcon extends StatefulWidget {
-  @override
-  State<_AnimatedBookIcon> createState() => _AnimatedBookIconState();
-}
+class _StatsSummaryRow extends StatelessWidget {
+  const _StatsSummaryRow({
+    required this.totalSets,
+    required this.totalCards,
+    required this.totalMastered,
+    required this.colorScheme,
+    required this.textTheme,
+  });
 
-class _AnimatedBookIconState extends State<_AnimatedBookIcon>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _scaleAnim;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 2),
-    )..repeat(reverse: true);
-
-    _scaleAnim = Tween<double>(begin: 0.95, end: 1.05).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ScaleTransition(
-      scale: _scaleAnim,
-      child: Container(
-        width: 72,
-        height: 72,
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.2),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: const Icon(
-          Icons.menu_book_rounded,
-          size: 42,
-          color: Colors.white,
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Widget: Wiersz statystyk (placeholder na Etap 1)
-// ---------------------------------------------------------------------------
-class _StatsRow extends StatelessWidget {
-  const _StatsRow({required this.colorScheme, required this.textTheme});
-
+  final int totalSets;
+  final int totalCards;
+  final int totalMastered;
   final ColorScheme colorScheme;
   final TextTheme textTheme;
 
@@ -226,29 +332,29 @@ class _StatsRow extends StatelessWidget {
       children: [
         Expanded(
           child: _StatCard(
-            icon: Icons.collections_bookmark_rounded,
             label: 'Zestawy',
-            value: '0',
+            value: '$totalSets',
+            icon: Icons.collections_bookmark_rounded,
             colorScheme: colorScheme,
             textTheme: textTheme,
           ),
         ),
-        const SizedBox(width: AppConstants.paddingMedium),
+        const SizedBox(width: 10),
         Expanded(
           child: _StatCard(
-            icon: Icons.style_rounded,
             label: 'Fiszki',
-            value: '0',
+            value: '$totalCards',
+            icon: Icons.style_rounded,
             colorScheme: colorScheme,
             textTheme: textTheme,
           ),
         ),
-        const SizedBox(width: AppConstants.paddingMedium),
+        const SizedBox(width: 10),
         Expanded(
           child: _StatCard(
-            icon: Icons.check_circle_rounded,
             label: 'Opanowane',
-            value: '0',
+            value: '$totalMastered',
+            icon: Icons.check_circle_rounded,
             colorScheme: colorScheme,
             textTheme: textTheme,
           ),
@@ -260,47 +366,228 @@ class _StatsRow extends StatelessWidget {
 
 class _StatCard extends StatelessWidget {
   const _StatCard({
-    required this.icon,
     required this.label,
     required this.value,
+    required this.icon,
     required this.colorScheme,
     required this.textTheme,
   });
 
-  final IconData icon;
   final String label;
   final String value;
+  final IconData icon;
   final ColorScheme colorScheme;
   final TextTheme textTheme;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          vertical: AppConstants.paddingMedium,
-          horizontal: AppConstants.paddingSmall,
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+      decoration: BoxDecoration(
+        color: colorScheme.primaryContainer.withValues(alpha: 0.3),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: colorScheme.primary.withValues(alpha: 0.1),
+        ),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, color: colorScheme.primary, size: 24),
+          const SizedBox(height: 6),
+          Text(
+            value,
+            style: textTheme.headlineMedium?.copyWith(
+              color: colorScheme.primary,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: textTheme.bodySmall?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Nagłówek sekcji
+// ---------------------------------------------------------------------------
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({
+    required this.title,
+    required this.colorScheme,
+    required this.textTheme,
+    this.trailing,
+  });
+
+  final String title;
+  final ColorScheme colorScheme;
+  final TextTheme textTheme;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Text(
+          title,
+          style: textTheme.titleLarge?.copyWith(
+            color: colorScheme.onSurface,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.3,
+          ),
+        ),
+        const Spacer(),
+        ?trailing,
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Karta „Kontynuuj naukę”
+// ---------------------------------------------------------------------------
+class _ContinueLearningCard extends StatelessWidget {
+  const _ContinueLearningCard({
+    required this.set,
+    required this.colorScheme,
+    required this.textTheme,
+    required this.onTap,
+    required this.onStartStudy,
+  });
+
+  final FlashcardSet set;
+  final ColorScheme colorScheme;
+  final TextTheme textTheme;
+  final VoidCallback onTap;
+  final VoidCallback onStartStudy;
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = set.masteryPercent;
+
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              set.color,
+              set.color.withValues(alpha: 0.8),
+            ],
+          ),
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: set.color.withValues(alpha: 0.3),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
         ),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: colorScheme.primary, size: 28),
-            const SizedBox(height: 6),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(set.icon, color: Colors.white, size: 24),
+                ),
+                const Spacer(),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Text(
+                    'Ostatnio używany',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
             Text(
-              value,
-              style: textTheme.headlineMedium?.copyWith(
-                color: colorScheme.primary,
-                fontWeight: FontWeight.w800,
+              set.name,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
               ),
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 4),
             Text(
-              label,
-              style: textTheme.bodyMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
+              '${set.totalCards} fiszek · ${set.masteredCards} opanowanych',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.9),
+                fontSize: 13,
               ),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 14),
+
+            // Pasek postępu
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress,
+                backgroundColor: Colors.white.withValues(alpha: 0.25),
+                valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                minHeight: 6,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${set.masteryPercentRounded}% opanowane',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.9),
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // Przycisk akcji
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: onStartStudy,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: set.color,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: const Text(
+                  'Rozpocznij naukę',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+              ),
             ),
           ],
         ),
@@ -310,59 +597,142 @@ class _StatCard extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Widget: Placeholder pustej listy zestawów
+// Karta pojedynczego zestawu fiszek
 // ---------------------------------------------------------------------------
-class _EmptyFlashcardsPlaceholder extends StatelessWidget {
-  const _EmptyFlashcardsPlaceholder({
+class _FlashcardSetCard extends StatelessWidget {
+  const _FlashcardSetCard({
+    required this.set,
     required this.colorScheme,
     required this.textTheme,
+    required this.onTap,
+  });
+
+  final FlashcardSet set;
+  final ColorScheme colorScheme;
+  final TextTheme textTheme;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = set.masteryPercent;
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              // Ikona z kolorem zestawu
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: set.color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(set.icon, color: set.color, size: 24),
+              ),
+              const SizedBox(width: 14),
+
+              // Tytuł, fiszki i postęp
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      set.name,
+                      style: textTheme.titleMedium?.copyWith(
+                        color: colorScheme.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${set.totalCards} fiszek',
+                      style: textTheme.bodyMedium?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(3),
+                            child: LinearProgressIndicator(
+                              value: progress,
+                              backgroundColor: set.color.withValues(alpha: 0.12),
+                              valueColor:
+                                  AlwaysStoppedAnimation<Color>(set.color),
+                              minHeight: 5,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${set.masteryPercentRounded}%',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: set.color,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: colorScheme.onSurfaceVariant,
+                size: 20,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Przycisk dodawania zestawu
+// ---------------------------------------------------------------------------
+class _AddSetButton extends StatelessWidget {
+  const _AddSetButton({
+    required this.colorScheme,
+    required this.textTheme,
+    required this.onPressed,
   });
 
   final ColorScheme colorScheme;
   final TextTheme textTheme;
+  final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(
-        vertical: AppConstants.paddingXL,
-        horizontal: AppConstants.paddingLarge,
-      ),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(AppConstants.radiusLarge),
-        border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.5),
-          width: 1.5,
-          strokeAlign: BorderSide.strokeAlignInside,
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: Icon(Icons.add_rounded, color: colorScheme.primary),
+      label: Text(
+        'Dodaj nowy zestaw',
+        style: TextStyle(
+          color: colorScheme.primary,
+          fontWeight: FontWeight.w700,
         ),
       ),
-      child: Column(
-        children: [
-          Icon(
-            Icons.layers_rounded,
-            size: 56,
-            color: colorScheme.primary.withValues(alpha: 0.4),
-          ),
-          const SizedBox(height: AppConstants.paddingMedium),
-          Text(
-            'Twoje zestawy fiszek pojawią się tutaj.',
-            style: textTheme.titleMedium?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.w500,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: AppConstants.paddingSmall),
-          Text(
-            'Zarządzanie zestawami będzie dostępne\nw kolejnym etapie aplikacji.',
-            style: textTheme.bodyMedium?.copyWith(
-              color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ],
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(double.infinity, 52),
+        side: BorderSide(color: colorScheme.primary.withValues(alpha: 0.35)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
     );
   }

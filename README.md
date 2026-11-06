@@ -10,38 +10,76 @@
 Użytkownik może tworzyć własne zestawy fiszek, dodawać pytania i odpowiedzi, przeglądać je, uczyć się,  
 oznaczać stopień opanowania materiału oraz analizować swoje postępy.
 
+Aplikacja integruje się z dwoma zewnętrznymi serwisami API:
+1. **MyMemory Translation API** (funkcja główna) – automatyczne tłumaczenie angielskich słówek na zwięzłe polskie odpowiedniki (np. `resilience` ➔ `odporność`, `apple` ➔ `jabłko`) prosto do pola odpowiedzi.
+2. **Free Dictionary API** (funkcja opcjonalna) – pobieranie szczegółowych definicji w języku angielskim wraz z częściami mowy i przykładami użycia.
+
 Aplikacja powstaje we frameworku **Flutter** i jest napisana w języku **Dart**.  
-Interfejs jest w całości po polsku.
+Interfejs jest w całości po polsku i w pełni zgodny z Material Design 3.
 
 ---
 
-## Planowane funkcjonalności
+## Zrealizowane i planowane funkcjonalności
 
 | Funkcja | Status |
 |---|---|
-| Zarządzanie zestawami fiszek (tworzenie, edycja, usuwanie) | ⏳ Etap 3 |
-| Zarządzanie fiszkami (dodawanie, edycja, usuwanie) | ⏳ Etap 3 |
-| Tryb nauki – odwracanie fiszek, ocenianie | ⏳ Etap 3 |
-| Statystyki i wykresy postępów | ⏳ Etap 9 |
-| Integracja z Free Dictionary API | ⏳ Etap 4 |
-| Lokalna baza danych SQLite | ⏳ Etap 5 |
-| Logowanie Firebase Authentication | ⏳ Etap 7 |
-| Obsługa akcelerometru (potrząśnięcie = tasowanie) | ⏳ Etap 8 |
-| Tryb offline | ⏳ Etap 6 |
-| Testy jednostkowe i widgetowe | ⏳ Etap 9 |
+| Podstawowa struktura projektu, motywy jasny/ciemny, lokalizacja PL | ✅ Etap 1 |
+| Pełny interfejs użytkownika (Start, Zestawy, Sesja nauki, Statystyki) | ✅ Etap 2 |
+| Centralny stan aplikacji w pamięci (`FlashcardStore`, `FlashcardProvider`) | ✅ Etap 2 |
+| Modele danych (`Flashcard`, `FlashcardSet`, `StudySessionResult`) | ✅ Etap 2 / 3 |
+| Modele tłumaczenia i słownika (`TranslationResult`, `DictionaryEntry`, `DictionaryDefinition`) | ✅ Etap 3 |
+| Usługa tłumaczeń EN ➔ PL (`TranslationService` – MyMemory API) | ✅ Etap 3 |
+| Usługa definicji EN (`DictionaryService` – Free Dictionary API) | ✅ Etap 3 |
+| Formularz fiszki z asystentem tłumaczeń, podpowiedzią słowa i opcją definicji EN | ✅ Etap 3 |
+| Granularna obsługa błędów sieciowych (brak sieci, timeout 10s, limity API, 404, 500-599) | ✅ Etap 3 |
+| Odporność offline i przycisk ponowienia próby („Spróbuj ponownie”) | ✅ Etap 3 |
+| Testy jednostkowe i widgetowe (46 testów – 100% zaliczonych) | ✅ Etap 1, 2, 3 |
+| Lokalna baza danych SQLite | ⏳ Etap 4 |
+| Logowanie Firebase Authentication | ⏳ Etap 5 |
+| Obsługa sensorów (akcelerometr – potrząśnięcie = tasowanie) | ⏳ Etap 6 |
 
 ---
 
 ## Technologie
 
-- **Flutter** 3.47.9 (stable)
+- **Flutter** 3.47.9 (channel stable)
 - **Dart** 3.13.7
-- **Material Design 3**
-- SQLite *(planowane – Etap 5)*
-- Riverpod *(planowane – Etap 6)*
-- Firebase Authentication *(planowane – Etap 7)*
-- Free Dictionary API *(planowane – Etap 4)*
-- sensors_plus *(planowane – Etap 8)*
+- **Material Design 3** (Dynamic Color Scheme, jasny i ciemny motyw)
+- **Polska lokalizacja** (`flutter_localizations`)
+- **Klient HTTP**: `http: ^1.2.0`
+- **Główne API tłumaczące**: MyMemory Translation API (`https://api.mymemory.translated.net/get?q={word}&langpair=en|pl`)
+- **Dodatkowe API słownikowe**: Free Dictionary API (`https://api.dictionaryapi.dev/api/v2/entries/en/{word}`)
+- **Architektura**: Clean Architecture / Feature-first (`core`, `models`, `services`, `data`, `features`)
+- **Zarządzanie stanem**: `ChangeNotifier` + `InheritedNotifier` (`FlashcardStore` & `FlashcardProvider`)
+- SQLite *(planowane)*
+- Firebase Authentication *(planowane)*
+- sensors_plus *(planowane)*
+
+---
+
+## Architektura integracji sieciowej (Etap 3)
+
+```
+                       [ FlashcardFormScreen ] (UI)
+                       /                          \
+                      /                            \
+     (Główna akcja: Przetłumacz)          (Opcjonalnie: Definicja EN)
+                    ▼                                      ▼
+          [ TranslationService ]                 [ DictionaryService ]
+             - Timeout (10 s)                       - Timeout (10 s)
+             - Walidacja wejścia                    - Walidacja wejścia
+             - MyMemory API (en|pl)                 - Free Dictionary API
+             - Parsowanie do TranslationResult      - Parsowanie do DictionaryEntry
+                    │                                      │
+                    ▼                                      ▼
+          [ Krótkie tłumaczenie PL ]             [ Definicja angielska ]
+          - odporność, sprężystość...            - The mental ability...
+                    \                                      /
+                     \                                    /
+                      ▼                                  ▼
+                [ Przycisk „Wstaw” do pola Odpowiedź fiszki ]
+                (z modalnym potwierdzeniem przy niepustym polu)
+```
 
 ---
 
@@ -50,89 +88,30 @@ Interfejs jest w całości po polsku.
 ### Wymagania wstępne
 
 - Flutter SDK ≥ 3.47.9 ([instalacja](https://docs.flutter.dev/get-started/install/windows/mobile))
-- Android SDK + Android Studio lub fizyczne urządzenie Android
+- Android SDK + Android Studio lub emulator / urządzenie fizyczne Android (API 26+)
 - Git
 
 ### Uruchomienie
 
 ```bash
-# 1. Klonowanie repozytorium
-git clone <url-repozytorium>
-cd flashlearn
-
-# 2. Pobranie zależności
+# 1. Pobranie zależności
 flutter pub get
 
-# 3. Uruchomienie na urządzeniu/emulatorze
-flutter run
-
-# 4. Uruchomienie testów
+# 2. Uruchomienie testów (46 testów jednostkowych i widgetowych)
 flutter test
 
-# 5. Analiza statyczna kodu
+# 3. Analiza statyczna kodu (0 problemów)
 flutter analyze
+
+# 4. Uruchomienie aplikacji na emulatorze lub urządzeniu
+flutter run
 ```
 
 ---
 
-## Aktualny etap
+## Przetestowane scenariusze sieciowe (Emulator Pixel 8)
 
-### ✅ Etap 1 – Inicjalizacja projektu (ZAKOŃCZONY)
-
-Wykonane zadania:
-- Sprawdzono środowisko Flutter i Git.
-- Utworzono projekt Flutter z org. `pl.flashlearn`.
-- Przygotowano strukturę katalogów (`lib/app/`, `lib/core/`, `lib/features/`, `lib/models/`, itd.).
-- Skonfigurowano Material Design 3 z motywem jasnym i ciemnym.
-- Zaimplementowano ekran startowy z polskim interfejsem.
-- Usunięto domyślny kod demonstracyjny Flutter.
-- Dodano podstawowe testy widgetowe.
-- Zainicjalizowano repozytorium Git.
-
----
-
-## Plan dalszego rozwoju
-
-| Etap | Zakres |
-|---|---|
-| **Etap 2** | Projekt interfejsu i nawigacja |
-| **Etap 3** | Modele danych i podstawowa logika |
-| **Etap 4** | Integracja z Free Dictionary API |
-| **Etap 5** | Implementacja SQLite |
-| **Etap 6** | Zarządzanie stanem (Riverpod) + tryb offline |
-| **Etap 7** | Firebase Authentication |
-| **Etap 8** | Obsługa akcelerometru |
-| **Etap 9** | Statystyki, testy, dopracowanie |
-| **Etap 10** | Prezentacja i dokumentacja końcowa |
-
----
-
-## Struktura projektu
-
-```
-flashlearn/
-├── lib/
-│   ├── main.dart               # Punkt wejścia aplikacji
-│   ├── app/
-│   │   └── app.dart            # Główny widget MaterialApp
-│   ├── core/
-│   │   ├── theme/
-│   │   │   └── app_theme.dart  # Motywy MD3: jasny i ciemny
-│   │   └── constants/
-│   │       └── app_constants.dart  # Stałe aplikacji
-│   ├── models/                 # Modele danych (Etap 3)
-│   ├── data/                   # Warstwa danych / repozytoria (Etap 5)
-│   ├── services/               # Serwisy (API, sensor, auth) (Etap 4+)
-│   └── features/
-│       └── home/
-│           └── presentation/
-│               └── home_screen.dart  # Ekran startowy
-├── test/
-│   └── widget_test.dart        # Testy widgetowe
-├── pubspec.yaml
-└── README.md
-```
-
----
-
-*Aplikacja tworzona na zaliczenie przedmiotu Technologie Mobilne.*
+1. **Scenariusz Tłumaczenia (Sukces)**: Wpisanie słowa `resilience`, automatyczna podpowiedź w polu słowa do przetłumaczenia, kliknięcie „Przetłumacz na polski” i pobranie z MyMemory API krótkich polskich odpowiedników: `odporność`, `sprężystość powrotna`. Kliknięcie „Wstaw” natychmiast przenosi słowo do pola odpowiedzi.
+2. **Scenariusz Słownika Definicji**: Kliknięcie „Pokaż definicję EN” pobiera oryginalne definicje z Free Dictionary API z możliwością wstawienia do odpowiedzi.
+3. **Scenariusz Błędnego Słowa (404)**: Wyszukanie nieistniejącego słowa (`xyzabc123notaword`) skutkuje wyświetleniem czytelnego polskiego komunikatu informacyjnego.
+4. **Scenariusz Offline (Brak sieci)**: Wyłączenie Wi-Fi/danych mobilnych (`svc wifi disable`) nie zawiesza aplikacji i wyświetla informację o braku sieci oraz przycisk „Spróbuj ponownie”. Po przywróceniu łączności zapytanie kończy się sukcesem.

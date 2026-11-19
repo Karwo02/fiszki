@@ -7,12 +7,13 @@
 ## Opis aplikacji
 
 **FlashLearn** to aplikacja mobilna na Androida służąca do nauki przy pomocy interaktywnych fiszek.  
-Użytkownik może tworzyć własne zestawy fiszek, dodawać pytania i odpowiedzi, przeglądać je, uczyć się,  
-oznaczać stopień opanowania materiału oraz analizować swoje postępy.
+Użytkownik może rejestrować konto, logować się, tworzyć własne zestawy fiszek, dodawać pytania i odpowiedzi, przeglądać je, uczyć się z animacją obracania kart, oznaczać stopień opanowania materiału oraz analizować statystyki i historię sesji nauki.
 
-Aplikacja integruje się z dwoma zewnętrznymi serwisami API:
-1. **MyMemory Translation API** (funkcja główna) – automatyczne tłumaczenie angielskich słówek na zwięzłe polskie odpowiedniki (np. `resilience` ➔ `odporność`, `apple` ➔ `jabłko`) prosto do pola odpowiedzi.
-2. **Free Dictionary API** (funkcja opcjonalna) – pobieranie szczegółowych definicji w języku angielskim wraz z częściami mowy i przykładami użycia.
+Aplikacja integruje się z:
+1. **Lokalną relacyjną bazą danych SQLite** (`sqflite`) – trwałe przechowywanie zestawów, fiszek, statystyk i historii sesji na urządzeniu w trybie offline.
+2. **Firebase Authentication** – uwierzytelnianie użytkowników (rejestracja, logowanie e-mail/hasło, wylogowanie, izolacja danych na podstawie UID).
+3. **MyMemory Translation API** (funkcja główna) – automatyczne tłumaczenie angielskich słówek na zwięzłe polskie odpowiedniki prosto do pola odpowiedzi.
+4. **Free Dictionary API** (funkcja opcjonalna) – pobieranie szczegółowych definicji w języku angielskim wraz z częściami mowy i przykładami użycia.
 
 Aplikacja powstaje we frameworku **Flutter** i jest napisana w języku **Dart**.  
 Interfejs jest w całości po polsku i w pełni zgodny z Material Design 3.
@@ -33,10 +34,15 @@ Interfejs jest w całości po polsku i w pełni zgodny z Material Design 3.
 | Formularz fiszki z asystentem tłumaczeń, podpowiedzią słowa i opcją definicji EN | ✅ Etap 3 |
 | Granularna obsługa błędów sieciowych (brak sieci, timeout 10s, limity API, 404, 500-599) | ✅ Etap 3 |
 | Odporność offline i przycisk ponowienia próby („Spróbuj ponownie”) | ✅ Etap 3 |
-| Testy jednostkowe i widgetowe (46 testów – 100% zaliczonych) | ✅ Etap 1, 2, 3 |
-| Lokalna baza danych SQLite | ⏳ Etap 4 |
-| Logowanie Firebase Authentication | ⏳ Etap 5 |
-| Obsługa sensorów (akcelerometr – potrząśnięcie = tasowanie) | ⏳ Etap 6 |
+| Lokalna baza danych SQLite (`AppDatabase`, `FlashcardRepository`, `StudySessionRepository`) | ✅ Etap 4 |
+| Trwałość danych (zestawy, fiszki, postępy, wyniki sesji nauki) w SQLite | ✅ Etap 4 |
+| Globalny stan zintegrowany z SQLite (`FlashcardStore`) | ✅ Etap 4 |
+| Izolacja danych użytkowników w SQLite w oparciu o Firebase UID | ✅ Etap 4 |
+| Ekrany uwierzytelniania: logowanie, rejestracja, konto, wylogowanie (`AuthGate`, `LoginScreen`, `RegisterScreen`, `AccountScreen`) | ✅ Etap 4 |
+| Działanie offline dla zapisanych fiszek, zestawów i nauki | ✅ Etap 4 |
+| Testy automatyczne (64 testy – 100% zaliczonych) | ✅ Etap 1, 2, 3, 4 |
+| Połączenie z Firebase Console (wymagane konto użytkownika w chmurze) | ⏳ Wymaga kroków ręcznych |
+| Obsługa sensorów (akcelerometr – potrząśnięcie = tasowanie) | ⏳ Etap 5 |
 
 ---
 
@@ -46,39 +52,46 @@ Interfejs jest w całości po polsku i w pełni zgodny z Material Design 3.
 - **Dart** 3.13.7
 - **Material Design 3** (Dynamic Color Scheme, jasny i ciemny motyw)
 - **Polska lokalizacja** (`flutter_localizations`)
+- **Lokalna baza danych**: `sqflite: ^2.4.6`, `path: ^1.9.1`, `sqflite_common_ffi: ^2.4.7`
+- **Uwierzytelnianie**: `firebase_core: ^5.2.0`, `firebase_auth: ^7.1.0`
 - **Klient HTTP**: `http: ^1.2.0`
 - **Główne API tłumaczące**: MyMemory Translation API (`https://api.mymemory.translated.net/get?q={word}&langpair=en|pl`)
 - **Dodatkowe API słownikowe**: Free Dictionary API (`https://api.dictionaryapi.dev/api/v2/entries/en/{word}`)
 - **Architektura**: Clean Architecture / Feature-first (`core`, `models`, `services`, `data`, `features`)
 - **Zarządzanie stanem**: `ChangeNotifier` + `InheritedNotifier` (`FlashcardStore` & `FlashcardProvider`)
-- SQLite *(planowane)*
-- Firebase Authentication *(planowane)*
-- sensors_plus *(planowane)*
 
 ---
 
-## Architektura integracji sieciowej (Etap 3)
+## Architektura danych i uwierzytelniania (Etap 4)
 
 ```
-                       [ FlashcardFormScreen ] (UI)
-                       /                          \
-                      /                            \
-     (Główna akcja: Przetłumacz)          (Opcjonalnie: Definicja EN)
-                    ▼                                      ▼
-          [ TranslationService ]                 [ DictionaryService ]
-             - Timeout (10 s)                       - Timeout (10 s)
-             - Walidacja wejścia                    - Walidacja wejścia
-             - MyMemory API (en|pl)                 - Free Dictionary API
-             - Parsowanie do TranslationResult      - Parsowanie do DictionaryEntry
-                    │                                      │
-                    ▼                                      ▼
-          [ Krótkie tłumaczenie PL ]             [ Definicja angielska ]
-          - odporność, sprężystość...            - The mental ability...
-                    \                                      /
-                     \                                    /
-                      ▼                                  ▼
-                [ Przycisk „Wstaw” do pola Odpowiedź fiszki ]
-                (z modalnym potwierdzeniem przy niepustym polu)
+                            [ AuthGate ]
+                           /            \
+                (zalogowany)            (niezalogowany)
+                     ▼                         ▼
+          [ MainNavigationScreen ]       [ LoginScreen ] ──► [ RegisterScreen ]
+          /         |          \               ▲
+     [ Start ]  [ Zestawy ]  [ Statystyki ]    │ (wylogowanie)
+         │          │              │           │
+         └──────────┼──────────────┘           │
+                    ▼                          │
+           [ FlashcardStore ]                  │
+                    │                          │
+         [ FlashcardProvider ]                 │
+                    │                          │
+        ┌───────────┴───────────┐              │
+        ▼                       ▼              │
+ [ FlashcardRepository ] [ StudySessionRepo ]  │
+        └───────────┬───────────┘              │
+                    ▼                          │
+             [ AppDatabase ]                   │
+             (flashlearn.db)                   │
+         - users (uid, email)                  │
+         - flashcard_sets (owner_uid, ...)     │
+         - flashcards (set_id, ...)            │
+         - study_sessions (owner_uid, ...)     │
+                                               │
+                                      [ AccountScreen ]
 ```
 
 ---
@@ -97,21 +110,15 @@ Interfejs jest w całości po polsku i w pełni zgodny z Material Design 3.
 # 1. Pobranie zależności
 flutter pub get
 
-# 2. Uruchomienie testów (46 testów jednostkowych i widgetowych)
+# 2. Uruchomienie testów (64 testy jednostkowe i widgetowe)
 flutter test
 
 # 3. Analiza statyczna kodu (0 problemów)
 flutter analyze
 
-# 4. Uruchomienie aplikacji na emulatorze lub urządzeniu
+# 4. Zbudowanie pakietu APK
+flutter build apk --debug
+
+# 5. Uruchomienie aplikacji na emulatorze lub urządzeniu
 flutter run
 ```
-
----
-
-## Przetestowane scenariusze sieciowe (Emulator Pixel 8)
-
-1. **Scenariusz Tłumaczenia (Sukces)**: Wpisanie słowa `resilience`, automatyczna podpowiedź w polu słowa do przetłumaczenia, kliknięcie „Przetłumacz na polski” i pobranie z MyMemory API krótkich polskich odpowiedników: `odporność`, `sprężystość powrotna`. Kliknięcie „Wstaw” natychmiast przenosi słowo do pola odpowiedzi.
-2. **Scenariusz Słownika Definicji**: Kliknięcie „Pokaż definicję EN” pobiera oryginalne definicje z Free Dictionary API z możliwością wstawienia do odpowiedzi.
-3. **Scenariusz Błędnego Słowa (404)**: Wyszukanie nieistniejącego słowa (`xyzabc123notaword`) skutkuje wyświetleniem czytelnego polskiego komunikatu informacyjnego.
-4. **Scenariusz Offline (Brak sieci)**: Wyłączenie Wi-Fi/danych mobilnych (`svc wifi disable`) nie zawiesza aplikacji i wyświetla informację o braku sieci oraz przycisk „Spróbuj ponownie”. Po przywróceniu łączności zapytanie kończy się sukcesem.

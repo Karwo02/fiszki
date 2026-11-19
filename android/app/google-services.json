@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "931212338267",
+    "project_id": "flashlearn-temo",
+    "storage_bucket": "flashlearn-temo.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:931212338267:android:aa29ed55020a8c53bc0b7e",
+        "android_client_info": {
+          "package_name": "pl.flashlearn.flashlearn"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD-XFx1RQVTpDWcHiMBMAYQg1Oe2IbNUFo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

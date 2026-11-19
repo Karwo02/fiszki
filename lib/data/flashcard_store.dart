@@ -3,23 +3,49 @@ import 'package:flutter/material.dart';
 import '../models/flashcard.dart';
 import '../models/flashcard_set.dart';
 import '../models/study_session_result.dart';
+import 'database/flashcard_repository.dart';
+import 'database/study_session_repository.dart';
 
-/// Centralny magazyn danych demonstracyjnych w pamięci aplikacji (Etap 2).
+/// Centralny magazyn danych aplikacji FlashLearn (Etap 4).
 ///
 /// Implementuje `ChangeNotifier`, dzięki czemu wszelkie modyfikacje
 /// zestawów, fiszek i wyników nauki natychmiast aktualizują wszystkie ekrany.
+///
+/// W Etapie 4 magazyn współpracuje z lokalną bazą danych SQLite
+/// za pośrednictwem [FlashcardRepository] i [StudySessionRepository],
+/// gwarantując trwałość danych oraz izolację użytkowników.
 class FlashcardStore extends ChangeNotifier {
-  FlashcardStore({List<FlashcardSet>? initialSets})
-      : _sets = initialSets ?? _createDefaultSets();
+  FlashcardStore({
+    List<FlashcardSet>? initialSets,
+    FlashcardRepository? flashcardRepository,
+    StudySessionRepository? studySessionRepository,
+  })  : _flashcardRepo = flashcardRepository ?? FlashcardRepository(),
+        _sessionRepo = studySessionRepository ?? StudySessionRepository(),
+        _sets = initialSets ?? createDefaultSets();
 
-  final List<FlashcardSet> _sets;
+  final FlashcardRepository _flashcardRepo;
+  final StudySessionRepository _sessionRepo;
+
+  List<FlashcardSet> _sets;
   StudySessionResult? _lastSessionResult;
+  String? _currentUserUid;
+  bool _isLoading = false;
+  String? _error;
 
   /// Wszystkie zestawy fiszek (niemutowalny widok).
   List<FlashcardSet> get sets => List.unmodifiable(_sets);
 
   /// Wynik ostatniej sesji nauki (jeśli przeprowadzono).
   StudySessionResult? get lastSessionResult => _lastSessionResult;
+
+  /// UID aktualnie zalogowanego użytkownika (lub null, jeśli tryb gościa/niezalogowany).
+  String? get currentUserUid => _currentUserUid;
+
+  /// Czy trwa ładowanie danych z bazy.
+  bool get isLoading => _isLoading;
+
+  /// Ostatni komunikat błędu.
+  String? get error => _error;
 
   /// Łączna liczba zestawów.
   int get totalSets => _sets.length;
@@ -63,45 +89,139 @@ class FlashcardStore extends ChangeNotifier {
     }
   }
 
-  // ── Operacje na zestawach ──────────────────────────────────────────────
+  // ── Zarządzanie sesją użytkownika w bazie SQLite ──────────────────────
 
-  /// Dodaje nowy zestaw fiszek.
-  void addSet(FlashcardSet set) {
-    _sets.insert(0, set);
+  /// Ładuje dane dla konkretnego użytkownika Firebase.
+  ///
+  /// Jeśli jest to pierwsze logowanie tego konta, zasiewa zestawy demonstracyjne
+  /// w SQLite, a flaga `is_initialized` zapobiega ich ponownemu tworzeniu w przyszłości.
+  Future<void> loadUserData(String uid, {String? email}) async {
+    _isLoading = true;
+    _error = null;
+    _currentUserUid = uid;
+    notifyListeners();
+
+    try {
+      await _flashcardRepo.ensureUser(uid, email: email);
+      final isInitialized = await _flashcardRepo.isUserInitialized(uid);
+
+      if (!isInitialized) {
+        // Nowe konto – zapisujemy zestawy początkowe w SQLite
+        final defaults = createDefaultSets();
+        for (final set in defaults) {
+          await _flashcardRepo.insertSet(set, uid);
+        }
+        await _flashcardRepo.setUserInitialized(uid);
+      }
+
+      final loadedSets = await _flashcardRepo.getSetsForUser(uid);
+      final lastSession = await _sessionRepo.getLastSessionForUser(uid);
+
+      _sets = loadedSets;
+      _lastSessionResult = lastSession;
+      _isLoading = false;
+      _error = null;
+    } catch (e) {
+      _error = 'Błąd podczas ładowania danych: $e';
+      _isLoading = false;
+    }
+
     notifyListeners();
   }
 
+  /// Czyści dane poprzedniej sesji z pamięci po wylogowaniu.
+  void clearUserData() {
+    _sets = [];
+    _lastSessionResult = null;
+    _currentUserUid = null;
+    _isLoading = false;
+    _error = null;
+    notifyListeners();
+  }
+
+  // ── Operacje na zestawach ──────────────────────────────────────────────
+
+  /// Dodaje nowy zestaw fiszek.
+  Future<void> addSet(FlashcardSet set) async {
+    _sets.insert(0, set);
+    notifyListeners();
+
+    if (_currentUserUid != null) {
+      try {
+        await _flashcardRepo.insertSet(set, _currentUserUid!);
+        _error = null;
+      } catch (e) {
+        _error = 'Błąd zapisu zestawu: $e';
+        notifyListeners();
+        rethrow;
+      }
+    }
+  }
+
   /// Aktualizuje istniejący zestaw.
-  void updateSet(FlashcardSet updatedSet) {
+  Future<void> updateSet(FlashcardSet updatedSet) async {
     final index = _sets.indexWhere((s) => s.id == updatedSet.id);
     if (index != -1) {
       _sets[index] = updatedSet;
       notifyListeners();
     }
+
+    if (_currentUserUid != null) {
+      try {
+        await _flashcardRepo.updateSet(updatedSet);
+        _error = null;
+      } catch (e) {
+        _error = 'Błąd aktualizacji zestawu: $e';
+        notifyListeners();
+        rethrow;
+      }
+    }
   }
 
   /// Usuwa zestaw o podanym [setId].
-  void deleteSet(String setId) {
+  Future<void> deleteSet(String setId) async {
     _sets.removeWhere((s) => s.id == setId);
     if (_lastSessionResult?.setId == setId) {
       _lastSessionResult = null;
     }
     notifyListeners();
+
+    if (_currentUserUid != null) {
+      try {
+        await _flashcardRepo.deleteSet(setId);
+        _error = null;
+      } catch (e) {
+        _error = 'Błąd usuwania zestawu: $e';
+        notifyListeners();
+        rethrow;
+      }
+    }
   }
 
   // ── Operacje na fiszkach ───────────────────────────────────────────────
 
   /// Dodaje nową fiszkę do wskazanego zestawu.
-  void addCard(String setId, Flashcard card) {
+  Future<void> addCard(String setId, Flashcard card) async {
     final set = getSetById(setId);
     if (set != null) {
       set.cards.add(card);
       notifyListeners();
     }
+
+    if (_currentUserUid != null) {
+      try {
+        await _flashcardRepo.insertCard(setId, card);
+        _error = null;
+      } catch (e) {
+        _error = 'Błąd dodawania fiszki: $e';
+        notifyListeners();
+        rethrow;
+      }
+    }
   }
 
   /// Aktualizuje dane fiszki w zestawie.
-  void updateCard(String setId, Flashcard updatedCard) {
+  Future<void> updateCard(String setId, Flashcard updatedCard) async {
     final set = getSetById(setId);
     if (set != null) {
       final index = set.cards.indexWhere((c) => c.id == updatedCard.id);
@@ -110,34 +230,66 @@ class FlashcardStore extends ChangeNotifier {
         notifyListeners();
       }
     }
+
+    if (_currentUserUid != null) {
+      try {
+        await _flashcardRepo.updateCard(updatedCard);
+        _error = null;
+      } catch (e) {
+        _error = 'Błąd aktualizacji fiszki: $e';
+        notifyListeners();
+        rethrow;
+      }
+    }
   }
 
   /// Usuwa fiszkę o podanym [cardId] z zestawu.
-  void deleteCard(String setId, String cardId) {
+  Future<void> deleteCard(String setId, String cardId) async {
     final set = getSetById(setId);
     if (set != null) {
       set.cards.removeWhere((c) => c.id == cardId);
       notifyListeners();
     }
+
+    if (_currentUserUid != null) {
+      try {
+        await _flashcardRepo.deleteCard(cardId);
+        _error = null;
+      } catch (e) {
+        _error = 'Błąd usuwania fiszki: $e';
+        notifyListeners();
+        rethrow;
+      }
+    }
   }
 
   /// Przełącza stan opanowania pojedynczej fiszki.
-  void toggleCardMastery(String setId, String cardId) {
+  Future<void> toggleCardMastery(String setId, String cardId) async {
     final set = getSetById(setId);
     if (set != null) {
       final card = set.cards.firstWhere((c) => c.id == cardId);
       card.isMastered = !card.isMastered;
       notifyListeners();
+
+      if (_currentUserUid != null) {
+        try {
+          await _flashcardRepo.updateCardMastery(cardId, card.isMastered);
+          _error = null;
+        } catch (e) {
+          _error = 'Błąd zmiany statusu fiszki: $e';
+          notifyListeners();
+        }
+      }
     }
   }
 
   // ── Rejestracja wyniku nauki ───────────────────────────────────────────
 
   /// Zapisuje wynik ukończonej sesji nauki i aktualizuje stan opanowania fiszek.
-  void recordSessionResult(
+  Future<void> recordSessionResult(
     StudySessionResult result,
     Map<String, bool> cardMasteryUpdates,
-  ) {
+  ) async {
     _lastSessionResult = result;
     final set = getSetById(result.setId);
     if (set != null) {
@@ -150,11 +302,26 @@ class FlashcardStore extends ChangeNotifier {
       });
     }
     notifyListeners();
+
+    if (_currentUserUid != null) {
+      try {
+        await _sessionRepo.insertSession(result, _currentUserUid!);
+        await _flashcardRepo.updateCardsMastery(cardMasteryUpdates);
+        await _flashcardRepo.updateSetLastStudied(
+          result.setId,
+          result.completedAt,
+        );
+        _error = null;
+      } catch (e) {
+        _error = 'Błąd zapisu wyniku sesji: $e';
+        notifyListeners();
+      }
+    }
   }
 
   // ── Domyślne dane demonstracyjne ───────────────────────────────────────
 
-  static List<FlashcardSet> _createDefaultSets() {
+  static List<FlashcardSet> createDefaultSets() {
     return [
       FlashcardSet(
         id: '1',
@@ -394,4 +561,3 @@ class FlashcardStore extends ChangeNotifier {
     ];
   }
 }
-

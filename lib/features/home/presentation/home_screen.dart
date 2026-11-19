@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../data/flashcard_provider.dart';
 import '../../../models/flashcard_set.dart';
+import '../../auth/presentation/account_screen.dart';
 import '../../sets/presentation/set_detail_screen.dart';
 import '../../sets/presentation/set_form_screen.dart';
 import '../../study/presentation/study_screen.dart';
@@ -82,6 +83,21 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
             actions: [
+              IconButton(
+                key: const Key('home_account_button'),
+                icon: Icon(
+                  Icons.account_circle_outlined,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                tooltip: 'Konto',
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const AccountScreen(),
+                    ),
+                  );
+                },
+              ),
               IconButton(
                 icon: Icon(
                   Icons.notifications_none_rounded,

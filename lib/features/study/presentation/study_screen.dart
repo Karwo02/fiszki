@@ -1,29 +1,48 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../data/flashcard_provider.dart';
 import '../../../models/flashcard.dart';
 import '../../../models/study_session_result.dart';
+import '../../../services/shake_detector.dart';
 import 'study_summary_screen.dart';
 
-/// Interaktywny ekran sesji nauki z odwracaniem fiszki i ocenianiem odpowiedzi.
+/// Interaktywny ekran sesji nauki z odwracaniem fiszki, ocenianiem odpowiedzi
+/// oraz obsługą tasowania pozostałych fiszek (przez potrząśnięcie lub ręcznie).
 class StudyScreen extends StatefulWidget {
   const StudyScreen({
     super.key,
     required this.setId,
+    this.sensorStreamFactory,
+    this.initialShakeEnabled = true,
   });
 
   final String setId;
+
+  /// Opcjonalna fabryka strumienia przyspieszenia (do testów bez fizycznego sensora).
+  final Stream<AccelerationSample> Function()? sensorStreamFactory;
+
+  /// Domyślny stan wykrywania potrząśnięcia przy starcie sesji.
+  final bool initialShakeEnabled;
 
   @override
   State<StudyScreen> createState() => _StudyScreenState();
 }
 
 class _StudyScreenState extends State<StudyScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _flipController;
   late final Animation<double> _flipAnimation;
+  late final ShakeDetector _shakeDetector;
+  final math.Random _random = math.Random();
+
+  bool _isSessionInitialized = false;
+  List<Flashcard> _sessionCards = const [];
+  bool _shakeEnabled = true;
+  bool _sensorAvailable = true;
+  bool _isFinishing = false;
 
   int _currentIndex = 0;
   bool _showAnswer = false;
@@ -36,6 +55,9 @@ class _StudyScreenState extends State<StudyScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
+    _shakeEnabled = widget.initialShakeEnabled;
     _flipController = AnimationController(
       vsync: this,
       duration: AppConstants.animationMedium,
@@ -43,12 +65,157 @@ class _StudyScreenState extends State<StudyScreen>
     _flipAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(parent: _flipController, curve: Curves.easeInOut),
     );
+
+    _shakeDetector = ShakeDetector(
+      enabled: _shakeEnabled,
+      streamFactory: widget.sensorStreamFactory,
+      onShake: _handleSensorShake,
+      onSensorUnavailable: _handleSensorUnavailable,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_isSessionInitialized) {
+      final store = FlashcardProvider.of(context);
+      final set = store.getSetById(widget.setId);
+      _sessionCards =
+          set != null ? List<Flashcard>.from(set.cards) : <Flashcard>[];
+      _isSessionInitialized = true;
+      _startListeningIfNeeded();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        _startListeningIfNeeded();
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        _shakeDetector.stop();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _shakeDetector.dispose();
     _flipController.dispose();
     super.dispose();
+  }
+
+  bool get _canShuffleRemaining => _sessionCards.length - (_currentIndex + 1) >= 2;
+
+  void _startListeningIfNeeded() {
+    if (!mounted ||
+        _isFinishing ||
+        !_shakeEnabled ||
+        !_sensorAvailable ||
+        _sessionCards.isEmpty) {
+      return;
+    }
+    _shakeDetector.start();
+  }
+
+  void _handleSensorUnavailable() {
+    if (!mounted) return;
+    setState(() {
+      _sensorAvailable = false;
+    });
+  }
+
+  void _handleSensorShake() {
+    if (!mounted || _isFinishing || !_shakeEnabled) return;
+    _shuffleRemainingCards(triggeredBySensor: true);
+  }
+
+  /// Tasuje wyłącznie pozostałe, jeszcze nieprzejrzane fiszki w bieżącej sesji.
+  ///
+  /// Nie modyfikuje już ocenionych fiszek, bieżącej fiszki, liczników sesji,
+  /// statusów opanowania ani kolejności zapisanej w bazie SQLite.
+  void _shuffleRemainingCards({required bool triggeredBySensor}) {
+    if (!_canShuffleRemaining) {
+      if (!triggeredBySensor && mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Pozostała zbyt mała liczba fiszek do przetasowania.',
+              ),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+      }
+      return;
+    }
+
+    final startIdx = _currentIndex + 1;
+    final remaining = _sessionCards.sublist(startIdx);
+    final previousIds = remaining.map((c) => c.id).toList();
+
+    remaining.shuffle(_random);
+
+    // Przy 2+ pozostałych fiszkach gwarantujemy zmianę kolejności względem stanu sprzed tasowania
+    final sameOrder = List.generate(
+      remaining.length,
+      (i) => remaining[i].id == previousIds[i],
+    ).every((equal) => equal);
+    if (sameOrder && remaining.length >= 2) {
+      final first = remaining.removeAt(0);
+      remaining.add(first);
+    }
+
+    setState(() {
+      _sessionCards.setRange(startIdx, _sessionCards.length, remaining);
+    });
+
+    if (triggeredBySensor) {
+      HapticFeedback.mediumImpact();
+    }
+
+    if (mounted) {
+      final message = triggeredBySensor
+          ? 'Wykryto potrząśnięcie – fiszki zostały przetasowane'
+          : 'Fiszki zostały przetasowane ręcznie';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                Icon(
+                  triggeredBySensor
+                      ? Icons.vibration_rounded
+                      : Icons.shuffle_rounded,
+                  color: Theme.of(context).colorScheme.onInverseSurface,
+                  size: 18,
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: Text(message)),
+              ],
+            ),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    }
+  }
+
+  void _toggleShakeEnabled(bool enabled) {
+    setState(() {
+      _shakeEnabled = enabled;
+    });
+    _shakeDetector.setEnabled(enabled);
+    if (enabled) {
+      _startListeningIfNeeded();
+    } else {
+      _shakeDetector.stop();
+    }
   }
 
   void _flipCard() {
@@ -98,6 +265,9 @@ class _StudyScreenState extends State<StudyScreen>
   }
 
   void _finishSession() {
+    _isFinishing = true;
+    _shakeDetector.stop();
+
     final store = FlashcardProvider.of(context);
     final set = store.getSetById(widget.setId);
     final setName = set?.name ?? 'Zestaw';
@@ -160,7 +330,7 @@ class _StudyScreenState extends State<StudyScreen>
     final store = FlashcardProvider.of(context);
     final set = store.getSetById(widget.setId);
 
-    if (set == null || set.cards.isEmpty) {
+    if (set == null || _sessionCards.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: const Text('Tryb nauki')),
         body: const Center(
@@ -169,9 +339,10 @@ class _StudyScreenState extends State<StudyScreen>
       );
     }
 
-    final totalCards = set.cards.length;
-    final currentCard = set.cards[_currentIndex];
+    final totalCards = _sessionCards.length;
+    final currentCard = _sessionCards[_currentIndex];
     final progress = (_currentIndex + 1) / totalCards;
+    final remainingCount = totalCards - (_currentIndex + 1);
 
     return PopScope(
       canPop: false,
@@ -193,17 +364,46 @@ class _StudyScreenState extends State<StudyScreen>
             ),
           ),
           actions: [
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: Center(
-                child: Text(
-                  '${_currentIndex + 1} / $totalCards',
-                  style: textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    color: colorScheme.primary,
-                  ),
+            Center(
+              child: Text(
+                '${_currentIndex + 1} / $totalCards',
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  color: colorScheme.primary,
                 ),
               ),
+            ),
+            PopupMenuButton<String>(
+              key: const Key('study_options_menu_button'),
+              tooltip: 'Opcje sesji',
+              icon: const Icon(Icons.more_vert_rounded),
+              onSelected: (value) {
+                if (value == 'toggle_shake') {
+                  _toggleShakeEnabled(!_shakeEnabled);
+                } else if (value == 'manual_shuffle') {
+                  _shuffleRemainingCards(triggeredBySensor: false);
+                }
+              },
+              itemBuilder: (context) => [
+                CheckedPopupMenuItem<String>(
+                  key: const Key('menu_toggle_shake'),
+                  value: 'toggle_shake',
+                  checked: _shakeEnabled,
+                  child: const Text('Potrząśnięcie (akcelerometr)'),
+                ),
+                PopupMenuItem<String>(
+                  key: const Key('menu_manual_shuffle'),
+                  value: 'manual_shuffle',
+                  enabled: _canShuffleRemaining,
+                  child: const Row(
+                    children: [
+                      Icon(Icons.shuffle_rounded, size: 18),
+                      SizedBox(width: 10),
+                      Text('Przetasuj fiszki'),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ],
           bottom: PreferredSize(
@@ -218,11 +418,12 @@ class _StudyScreenState extends State<StudyScreen>
         ),
         body: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.all(AppConstants.paddingLarge),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppConstants.paddingLarge,
+              vertical: AppConstants.paddingMedium,
+            ),
             child: Column(
               children: [
-                const SizedBox(height: 12),
-
                 // Wskaźnik postępu tekstowy
                 Text(
                   'Fiszka ${_currentIndex + 1} z $totalCards',
@@ -231,7 +432,14 @@ class _StudyScreenState extends State<StudyScreen>
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
+
+                // Pasek informacji o tasowaniu i szybki przycisk ręcznego tasowania
+                _buildShuffleControlsBar(
+                  context: context,
+                  remainingCount: remainingCount,
+                ),
+                const SizedBox(height: 12),
 
                 // ── Interaktywna karta z animacją 3D ──────────────────────
                 Expanded(
@@ -279,7 +487,7 @@ class _StudyScreenState extends State<StudyScreen>
                   ),
                 ),
 
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
 
                 // ── Przyciski sterowania / oceny ──────────────────────────
                 if (!_showAnswer) ...[
@@ -305,7 +513,7 @@ class _StudyScreenState extends State<StudyScreen>
                           child: OutlinedButton.icon(
                             onPressed: _isTransitioning
                                 ? null
-                                : () => _rateAnswer(set.cards, false),
+                                : () => _rateAnswer(_sessionCards, false),
                             icon: const Icon(Icons.replay_rounded, color: Colors.orange),
                             label: const Text(
                               'Powtórz',
@@ -333,7 +541,7 @@ class _StudyScreenState extends State<StudyScreen>
                           child: FilledButton.icon(
                             onPressed: _isTransitioning
                                 ? null
-                                : () => _rateAnswer(set.cards, true),
+                                : () => _rateAnswer(_sessionCards, true),
                             icon: const Icon(Icons.check_rounded),
                             label: const Text(
                               'Umiem',
@@ -355,11 +563,78 @@ class _StudyScreenState extends State<StudyScreen>
                   ),
                 ],
 
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
               ],
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildShuffleControlsBar({
+    required BuildContext context,
+    required int remainingCount,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    final String hintText;
+    if (!_sensorAvailable) {
+      hintText = 'Sensor niedostępny – możesz przetasować ręcznie';
+    } else if (_shakeEnabled) {
+      hintText = 'Potrząśnij telefonem, aby przetasować fiszki';
+    } else {
+      hintText = 'Wykrywanie potrząśnięcia jest wyłączone';
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.shuffle_rounded,
+            size: 18,
+            color: _shakeEnabled && _sensorAvailable
+                ? colorScheme.primary
+                : colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              hintText,
+              style: textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton.icon(
+            key: const Key('manual_shuffle_button'),
+            onPressed: remainingCount >= 2
+                ? () => _shuffleRemainingCards(triggeredBySensor: false)
+                : null,
+            icon: const Icon(Icons.shuffle_rounded, size: 16),
+            label: const Text('Przetasuj fiszki'),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -379,7 +654,7 @@ class _StudyScreenState extends State<StudyScreen>
 
     return Container(
       width: double.infinity,
-      constraints: const BoxConstraints(minHeight: 280),
+      constraints: const BoxConstraints(minHeight: 220),
       padding: const EdgeInsets.all(28),
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,

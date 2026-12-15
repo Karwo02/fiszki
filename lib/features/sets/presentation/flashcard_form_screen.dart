@@ -276,7 +276,7 @@ class _FlashcardFormScreenState extends State<FlashcardFormScreen> {
     }
   }
 
-  void _saveCard() {
+  Future<void> _saveCard() async {
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -285,40 +285,52 @@ class _FlashcardFormScreenState extends State<FlashcardFormScreen> {
     final question = _questionController.text.trim();
     final answer = _answerController.text.trim();
 
-    if (_isEditing) {
-      final updated = widget.cardToEdit!.copyWith(
-        question: question,
-        answer: answer,
-        isMastered: _isMastered,
-      );
-      store.updateCard(widget.setId, updated);
+    try {
+      if (_isEditing) {
+        final updated = widget.cardToEdit!.copyWith(
+          question: question,
+          answer: answer,
+          isMastered: _isMastered,
+        );
+        await store.updateCard(widget.setId, updated);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Fiszka została zaktualizowana.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } else {
+        final newCard = Flashcard(
+          id: DateTime.now().millisecondsSinceEpoch.toString(),
+          question: question,
+          answer: answer,
+          isMastered: _isMastered,
+        );
+        await store.addCard(widget.setId, newCard);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Nowa fiszka została dodana do zestawu.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Fiszka została zaktualizowana.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    } else {
-      final newCard = Flashcard(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
-        question: question,
-        answer: answer,
-        isMastered: _isMastered,
-      );
-      store.addCard(widget.setId, newCard);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Nowa fiszka została dodana do zestawu.'),
+        SnackBar(
+          content: Text('Nie udało się zapisać fiszki: $e'),
           behavior: SnackBarBehavior.floating,
         ),
       );
     }
-
-    Navigator.of(context).pop();
   }
 
-  void _confirmDelete() {
-    showDialog<bool>(
+  Future<void> _confirmDelete() async {
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Usuń fiszkę'),
@@ -339,10 +351,13 @@ class _FlashcardFormScreenState extends State<FlashcardFormScreen> {
           ),
         ],
       ),
-    ).then((confirmed) {
-      if (confirmed == true && mounted) {
-        final store = FlashcardProvider.of(context);
-        store.deleteCard(widget.setId, widget.cardToEdit!.id);
+    );
+
+    if (confirmed == true && mounted) {
+      final store = FlashcardProvider.of(context);
+      try {
+        await store.deleteCard(widget.setId, widget.cardToEdit!.id);
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Fiszka została usunięta.'),
@@ -350,8 +365,16 @@ class _FlashcardFormScreenState extends State<FlashcardFormScreen> {
           ),
         );
         Navigator.of(context).pop();
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Nie udało się usunąć fiszki: $e'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
       }
-    });
+    }
   }
 
   @override

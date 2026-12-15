@@ -13,18 +13,37 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static Database? _database;
+  static Completer<Database>? _openCompleter;
 
   /// Aktualna wersja schematu bazy danych.
   static const int _version = 1;
 
-  /// Nazwa pliku bazy danych.
-  static const String _dbName = 'flashlearn.db';
+  /// Nazwa pliku bazy danych (może być nadpisana w testach równoległych).
+  static String _dbName = 'flashlearn.db';
+
+  /// Ustawia własną nazwę pliku bazy danych na potrzeby izolacji testów.
+  static void setDatabaseNameForTesting(String name) {
+    _dbName = name;
+  }
 
   /// Zwraca instancję bazy (tworząc ją, jeśli jeszcze nie istnieje).
   Future<Database> get database async {
     if (_database != null && _database!.isOpen) return _database!;
-    _database = await _initDatabase();
-    return _database!;
+    if (_openCompleter != null) return _openCompleter!.future;
+
+    final completer = Completer<Database>();
+    _openCompleter = completer;
+
+    try {
+      _database = await _initDatabase();
+      completer.complete(_database!);
+      return _database!;
+    } catch (e, st) {
+      completer.completeError(e, st);
+      rethrow;
+    } finally {
+      _openCompleter = null;
+    }
   }
 
   /// Zamyka bazę danych i czyści referencję.
@@ -34,6 +53,7 @@ class AppDatabase {
       await db.close();
     }
     _database = null;
+    _openCompleter = null;
   }
 
   /// Inicjalizuje bazę danych.
@@ -156,5 +176,14 @@ class AppDatabase {
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, _dbName);
     await databaseFactory.deleteDatabase(path);
+  }
+
+  /// Czyści zawartość wszystkich tabel (używane w testach zamiast usuwania pliku).
+  Future<void> clearAllTables() async {
+    final db = await database;
+    await db.delete('study_sessions');
+    await db.delete('flashcards');
+    await db.delete('flashcard_sets');
+    await db.delete('users');
   }
 }

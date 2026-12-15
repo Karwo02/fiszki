@@ -46,7 +46,7 @@ class FlashcardRepository {
       'users',
       {
         'uid': uid,
-        'email': ?email,
+        'email': email,
         'created_at': DateTime.now().toIso8601String(),
       },
       conflictAlgorithm: ConflictAlgorithm.ignore,
@@ -149,7 +149,7 @@ class FlashcardRepository {
   }
 
   /// Aktualizuje istniejący zestaw (bez modyfikacji fiszek).
-  Future<void> updateSet(FlashcardSet set) async {
+  Future<void> updateSet(FlashcardSet set, {String? ownerUid}) async {
     final db = await _appDb.database;
 
     await db.update(
@@ -163,24 +163,28 @@ class FlashcardRepository {
         'updated_at': DateTime.now().toIso8601String(),
         'last_studied': set.lastStudied?.toIso8601String(),
       },
-      where: 'id = ?',
-      whereArgs: [set.id],
+      where: ownerUid != null ? 'id = ? AND owner_uid = ?' : 'id = ?',
+      whereArgs: ownerUid != null ? [set.id, ownerUid] : [set.id],
     );
   }
 
   /// Usuwa zestaw fiszek (kaskadowo usunie też fiszki dzięki FK).
-  Future<void> deleteSet(String setId) async {
+  Future<void> deleteSet(String setId, {String? ownerUid}) async {
     final db = await _appDb.database;
 
     await db.delete(
       'flashcard_sets',
-      where: 'id = ?',
-      whereArgs: [setId],
+      where: ownerUid != null ? 'id = ? AND owner_uid = ?' : 'id = ?',
+      whereArgs: ownerUid != null ? [setId, ownerUid] : [setId],
     );
   }
 
   /// Aktualizuje datę ostatniej sesji nauki zestawu.
-  Future<void> updateSetLastStudied(String setId, DateTime dateTime) async {
+  Future<void> updateSetLastStudied(
+    String setId,
+    DateTime dateTime, {
+    String? ownerUid,
+  }) async {
     final db = await _appDb.database;
 
     await db.update(
@@ -189,16 +193,33 @@ class FlashcardRepository {
         'last_studied': dateTime.toIso8601String(),
         'updated_at': DateTime.now().toIso8601String(),
       },
-      where: 'id = ?',
-      whereArgs: [setId],
+      where: ownerUid != null ? 'id = ? AND owner_uid = ?' : 'id = ?',
+      whereArgs: ownerUid != null ? [setId, ownerUid] : [setId],
     );
   }
 
   // ── Operacje na fiszkach ──────────────────────────────────────────────
 
   /// Dodaje fiszkę do zestawu.
-  Future<void> insertCard(String setId, Flashcard card) async {
+  Future<void> insertCard(
+    String setId,
+    Flashcard card, {
+    String? ownerUid,
+  }) async {
     final db = await _appDb.database;
+
+    if (ownerUid != null) {
+      final owned = await db.query(
+        'flashcard_sets',
+        columns: ['id'],
+        where: 'id = ? AND owner_uid = ?',
+        whereArgs: [setId, ownerUid],
+        limit: 1,
+      );
+      if (owned.isEmpty) {
+        throw StateError('Zestaw nie należy do aktualnego użytkownika.');
+      }
+    }
 
     await db.insert('flashcards', {
       'id': card.id,
@@ -212,7 +233,7 @@ class FlashcardRepository {
   }
 
   /// Aktualizuje fiszkę.
-  Future<void> updateCard(Flashcard card) async {
+  Future<void> updateCard(Flashcard card, {String? ownerUid}) async {
     final db = await _appDb.database;
 
     await db.update(
@@ -223,24 +244,32 @@ class FlashcardRepository {
         'is_mastered': card.isMastered ? 1 : 0,
         'updated_at': DateTime.now().toIso8601String(),
       },
-      where: 'id = ?',
-      whereArgs: [card.id],
+      where: ownerUid != null
+          ? 'id = ? AND set_id IN (SELECT id FROM flashcard_sets WHERE owner_uid = ?)'
+          : 'id = ?',
+      whereArgs: ownerUid != null ? [card.id, ownerUid] : [card.id],
     );
   }
 
   /// Usuwa fiszkę.
-  Future<void> deleteCard(String cardId) async {
+  Future<void> deleteCard(String cardId, {String? ownerUid}) async {
     final db = await _appDb.database;
 
     await db.delete(
       'flashcards',
-      where: 'id = ?',
-      whereArgs: [cardId],
+      where: ownerUid != null
+          ? 'id = ? AND set_id IN (SELECT id FROM flashcard_sets WHERE owner_uid = ?)'
+          : 'id = ?',
+      whereArgs: ownerUid != null ? [cardId, ownerUid] : [cardId],
     );
   }
 
   /// Aktualizuje stan opanowania fiszki.
-  Future<void> updateCardMastery(String cardId, bool isMastered) async {
+  Future<void> updateCardMastery(
+    String cardId,
+    bool isMastered, {
+    String? ownerUid,
+  }) async {
     final db = await _appDb.database;
 
     await db.update(
@@ -249,13 +278,18 @@ class FlashcardRepository {
         'is_mastered': isMastered ? 1 : 0,
         'updated_at': DateTime.now().toIso8601String(),
       },
-      where: 'id = ?',
-      whereArgs: [cardId],
+      where: ownerUid != null
+          ? 'id = ? AND set_id IN (SELECT id FROM flashcard_sets WHERE owner_uid = ?)'
+          : 'id = ?',
+      whereArgs: ownerUid != null ? [cardId, ownerUid] : [cardId],
     );
   }
 
   /// Aktualizuje stan opanowania wielu fiszek w transakcji.
-  Future<void> updateCardsMastery(Map<String, bool> cardMasteryUpdates) async {
+  Future<void> updateCardsMastery(
+    Map<String, bool> cardMasteryUpdates, {
+    String? ownerUid,
+  }) async {
     final db = await _appDb.database;
 
     await db.transaction((txn) async {
@@ -266,8 +300,10 @@ class FlashcardRepository {
             'is_mastered': entry.value ? 1 : 0,
             'updated_at': DateTime.now().toIso8601String(),
           },
-          where: 'id = ?',
-          whereArgs: [entry.key],
+          where: ownerUid != null
+              ? 'id = ? AND set_id IN (SELECT id FROM flashcard_sets WHERE owner_uid = ?)'
+              : 'id = ?',
+          whereArgs: ownerUid != null ? [entry.key, ownerUid] : [entry.key],
         );
       }
     });

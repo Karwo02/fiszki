@@ -44,17 +44,19 @@ class AccountScreen extends StatelessWidget {
       final service = authService ?? AuthService();
       final store = FlashcardProvider.of(context);
 
+      // Czekamy na ewentualne trwające asynchroniczne zapisy do SQLite
+      await store.flush();
+
+      // Najpierw wylogowujemy w Firebase, aby AuthGate nie próbował ponownie wczytać danych przed przełączeniem na LoginScreen
+      await service.signOut();
+
       // Czyścimy dane z magazynu pamięci podręcznej, aby następne konto nie widziało danych poprzednika
       store.clearUserData();
 
-      await service.signOut();
-
       if (context.mounted) {
         onSignOut?.call();
-        // Zamknięcie ekranu konta, jeśli zostało otwarte przez push
-        if (Navigator.of(context).canPop()) {
-          Navigator.of(context).pop();
-        }
+        // Zamknięcie ekranu konta i powrót do widoku głównego/logowania
+        Navigator.of(context).popUntil((route) => route.isFirst);
       }
     }
   }

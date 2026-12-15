@@ -2,8 +2,43 @@
 
 **Projekt:** FlashLearn – Mobilne Fiszki do Nauki  
 **Przedmiot:** Technologie Mobilne  
-**Data sporządzenia raportu:** 19 listopada 2026  
+**Data sporządzenia raportu:** 19 listopada 2026 (zaktualizowano: 15 grudnia 2026)  
 **Środowisko:** Flutter 3.47.9 • Dart 3.13.7 • Android (emulator Pixel 8 / API 37) • SQLite (sqflite 2.4.6) • Firebase Authentication (7.1.0) • Firebase Project: `flashlearn-temo`  
+
+---
+
+## 0. Diagnoza i naprawa problemu znikających danych po ponownym logowaniu
+
+### Wykryty objaw:
+Po wylogowaniu z konta Firebase i ponownym zalogowaniu na to samo konto aplikacja pokazywała `0` zestawów, `0` fiszek i `0` opanowanych, mimo że po restarcie całego procesu aplikacji dane pojawiały się prawidłowo.
+
+### Przyczyny źródłowe:
+1. **Brak resetu `_loadedUid` w `AuthGate` (`lib/features/auth/presentation/auth_gate.dart`):**
+   Pole `_loadedUid` zapamiętywało UID użytkownika po pierwszym zalogowaniu, ale po wylogowaniu (`user == null`) nie było zerowane. Przy ponownym zalogowaniu na to samo konto warunek `_loadedUid != user.uid` zwracał `false`, przez co `store.loadUserData(user.uid)` nie było w ogóle wywoływane, a w pamięci RAM pozostawała pusta lista wyczyszczona podczas wylogowania.
+2. **Kolejność operacji podczas wylogowania w `AccountScreen` (`lib/features/auth/presentation/account_screen.dart`):**
+   `store.clearUserData()` było wywoływane przed `await service.signOut()`, co podczas oczekiwania na `signOut()` mogło wywołać przebudowanie `AuthGate` z aktywnym `_currentUser` i `store.currentUserUid == null`. Kolejność poprawiono na: `await store.flush()` → `await service.signOut()` → `store.clearUserData()`.
+3. **Kolizja kluczy głównych przy logowaniu kolejnego konta (`lib/data/flashcard_store.dart`):**
+   Domyślne zestawy startowe (`createDefaultSets()`) miały stałe ID `'1'..'5'` (oraz fiszki `'101'..'506'`). Przy logowaniu drugiego konta na tym samym urządzeniu próba zapisu zestawów do wspólnej bazy SQLite kończyła się błędem `UNIQUE constraint failed: flashcard_sets.id`. Dodano `FlashcardStore.createDefaultSetsForUser(uid)` prefiksujące identyfikatory startowe identyfikatorem użytkownika (`${uid}_1` itd.).
+4. **Kolejkowanie operacji asynchronicznych i obsługa błędów zapisu:**
+   - W `FlashcardStore` dodano śledzenie operacji SQLite (`_pendingOperations` i metodę `flush()`) oraz zabezpieczenie przed wyścigiem w `loadUserData()`.
+   - W `FlashcardRepository` dodano opcjonalne filtrowanie `owner_uid` w zapytaniach zapisu, modyfikacji i usuwania (`updateSet`, `deleteSet`, `insertCard`, `updateCard`, `deleteCard`, `updateCardMastery`, `updateCardsMastery`).
+   - W ekranach formularzy i szczegółów (`flashcard_form_screen.dart`, `set_form_screen.dart`, `set_detail_screen.dart`) operacje zapisu/usuwania oczekują na wynik SQLite (`await`) przed wyświetleniem potwierdzenia i raportują ewentualne błędy.
+5. **Aktualizacja pakietu na emulatorze:**
+   Poprzednio na emulatorze zainstalowany był starszy pakiet APK z 19.11.2026 (`15:04:02`). Po wprowadzeniu poprawek przebudowano `app-debug.apk` i zainstalowano go bez czyszczenia istniejącej bazy `flashlearn.db` (zachowano wszystkie 6 zestawów i 32 fiszki użytkownika, w tym zestaw `SQLite` z fiszkami `house` oraz `love`).
+
+### Pliki zmodyfikowane w ramach poprawki:
+- `lib/features/auth/presentation/auth_gate.dart`
+- `lib/features/auth/presentation/account_screen.dart`
+- `lib/data/flashcard_store.dart`
+- `lib/data/database/app_database.dart`
+- `lib/data/database/flashcard_repository.dart`
+- `lib/features/sets/presentation/flashcard_form_screen.dart`
+- `lib/features/sets/presentation/set_form_screen.dart`
+- `lib/features/sets/presentation/set_detail_screen.dart`
+- `test/auth_test.dart`
+- `test/flashcard_store_database_test.dart`
+- `test/database/app_database_test.dart`
+- `RAPORT_ETAP4.md`
 
 ---
 
@@ -73,7 +108,7 @@ BUILD FAILED
 ```
 $ flutter analyze
 Analyzing flashlearn...
-No issues found! (ran in 3.7s)
+No issues found! (ran in 2.6s)
 ```
 **Status:** 0 błędów, 0 ostrzeżeń, 0 podpowiedzi lintera.
 
@@ -88,10 +123,10 @@ $ flutter test
 
 ### Wynik:
 ```
-00:19 +64: All tests passed!
+00:15 +67: All tests passed!
 ```
 
-### Zestawienie testów (64 testy):
+### Zestawienie testów (67 testów):
 1. **SQLite & Repozytoria (`test/database/app_database_test.dart` – 8 testów):**
    - Poprawne tworzenie tabel i indeksów.
    - Weryfikacja włączenia kluczy obcych (`PRAGMA foreign_keys = ON`).
@@ -101,18 +136,19 @@ $ flutter test
    - Ustawienie `set_id = NULL` dla sesji nauki po usunięciu zestawu (`ON DELETE SET NULL`).
    - Izolacja danych między `owner_uid` (użytkownik A vs użytkownik B).
    - Jednokrotne generowanie zestawów początkowych dzięki fladze `is_initialized`.
-2. **Synchronizacja stanu i SQLite (`test/flashcard_store_database_test.dart` – 5 testów):**
+2. **Synchronizacja stanu i SQLite (`test/flashcard_store_database_test.dart` – 7 testów):**
    - Wczytanie danych użytkownika z bazy SQLite do pamięci.
    - Spójność operacji dodawania, edycji i usuwania zestawów w pamięci i SQLite.
-   - Spójność operacji na fiszkach w pamięci i SQLite.
-   - Trwałe zachowywanie statusu opanowania fiszki.
-   - Czyszczenie pamięci po wylogowaniu i przywrócenie po ponownym zalogowaniu.
-3. **Uwierzytelnianie i widżety Auth (`test/auth_test.dart` – 5 testów):**
-   - Walidacja pustych i błędnych pól w `LoginScreen`.
+   - Spójność operacji na fiszkach w pamięci i SQLite oraz zapisywanie wyniku sesji nauki.
+   - Czyszczenie pamięci po wylogowaniu i izolacja dwóch kont (z weryfikacją braku błędów dla konta B).
+   - Utworzenie zestawu i fiszek, wylogowanie oraz ponowne zalogowanie na ten sam UID z przywróceniem wszystkich danych i stanów opanowania.
+   - Szybkie wylogowanie i ponowne zalogowanie przy trwających operacjach asynchronicznych (`flush()`).
+3. **Uwierzytelnianie i widżety Auth (`test/auth_test.dart` – 6 testów):**
+   - Walidacja pustych i błędnych pól w `LoginScreen` oraz komunikatów błędów.
    - Walidacja długości i zgodności haseł w `RegisterScreen`.
-   - `AuthGate` wyświetla `LoginScreen` przy braku sesji.
-   - `AuthGate` przełącza do `MainNavigationScreen` i ładuje dane po zalogowaniu.
    - `AccountScreen` prezentuje profil użytkownika i poprawnie wywołuje wylogowanie.
+   - `AuthGate` przełącza do `MainNavigationScreen` i ładuje dane po zalogowaniu.
+   - `AuthGate` przy wylogowaniu, ponownym logowaniu na to samo konto oraz przełączeniu na inne konto poprawnie przywraca i izoluje zestawy w SQLite.
 4. **Testy regresji Etapów 1–3 (46 testów):**
    - Wszystkie 46 testów UI, API MyMemory, Free Dictionary API, animacji i modeli przeszły w 100%.
 
@@ -122,7 +158,7 @@ $ flutter test
 
 ```
 $ flutter build apk --debug
-Running Gradle task 'assembleDebug'...                            199,7s
+Running Gradle task 'assembleDebug'...                             72,8s
 √ Built build\app\outputs\flutter-apk\app-debug.apk
 ```
 Kompilacja powiodła się, a wtyczka `google-services` pomyślnie przetworzyła plik `google-services.json` w procesie budowania Gradle.
@@ -131,36 +167,16 @@ Kompilacja powiodła się, a wtyczka `google-services` pomyślnie przetworzyła 
 
 ## 6. Potwierdzenie uruchomienia aktualnej wersji na emulatorze
 
-Pakiet został zainstalowany na emulatorze Pixel 8 (`emulator-5554`):
+Pakiet został zainstalowany na emulatorze Pixel 8 (`emulator-5554`) bez czyszczenia danych aplikacji (`adb install -r`):
 ```
 $ adb -s emulator-5554 install -r build\app\outputs\flutter-apk\app-debug.apk
 Performing Streamed Install
 Success
 ```
 
-Uruchomienie procesu aplikacji:
-```
-$ adb -s emulator-5554 shell am start -n pl.flashlearn.flashlearn/pl.flashlearn.flashlearn.MainActivity
-Starting: Intent { cmp=pl.flashlearn.flashlearn/.MainActivity }
-```
-
-Logcat z uruchomienia aplikacji:
-```
-FirebaseApp: Device unlocked: initializing all Firebase APIs for app [DEFAULT]
-flutter : [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(104)] Using the Impeller rendering backend (OpenGLES).
-```
-
-Zrzut hierarchii UI (`uiautomator dump`):
-```xml
-<node class="android.view.View" content-desc="FlashLearn" bounds="[377,888][703,975]" />
-<node class="android.view.View" content-desc="Zaloguj się, aby kontynuować naukę" bounds="[236,990][844,1046]" />
-<node class="android.widget.EditText" hint="Adres e-mail" bounds="[63,1140][1017,1282]" />
-<node class="android.widget.EditText" hint="Hasło" password="true" bounds="[63,1324][1017,1466]" />
-<node class="android.widget.Button" content-desc="Zaloguj się" bounds="[63,1529][1017,1665]" />
-<node class="android.view.View" content-desc="Nie masz konta?" bounds="[247,1742][529,1798]" />
-<node class="android.widget.Button" content-desc="Zarejestruj się" bounds="[529,1707][833,1833]" />
-```
-Aplikacja otwiera się bezpośrednio na ekranie logowania `LoginScreen`, a przejście do formularza rejestracji (`RegisterScreen`) działa poprawnie.
+Sprawdzenie zainstalowanej wersji i uruchomienie na emulatorze (`lastUpdateTime=2026-12-15 19:03:21`):
+- Aplikacja uruchamia się bezpośrednio na ekranie głównym z zachowaną sesją i bazą `flashlearn.db` (6 zestawów, 32 fiszki, 16 opanowanych, w tym utworzony przez użytkownika zestaw `SQLite` z 2 fiszkami: `house -> dom`, `love -> miłość`).
+- Uwaga dotycząca testu ręcznego z hasłem konta Firebase na emulatorze: nie przeprowadzono zdalnego ponownego logowania prawdziwym hasłem użytkownika w konsoli/emulatorze (wymaga danych logowania użytkownika); cały przepływ wylogowania, ponownego logowania na to samo konto oraz przełączania kont został zweryfikowany automatycznie przez `test/auth_test.dart` i `test/flashcard_store_database_test.dart`.
 
 ---
 
@@ -229,31 +245,6 @@ Aplikacja otwiera się bezpośrednio na ekranie logowania `LoginScreen`, a przej
 
 ## 11. Aktualny stan repozytorium Git (`git status`)
 
-```
-On branch main
-Changes not staged for commit:
-	modified:   README.md
-	modified:   android/app/build.gradle.kts
-	modified:   android/settings.gradle.kts
-	modified:   lib/app/app.dart
-	modified:   lib/data/flashcard_store.dart
-	modified:   lib/features/home/presentation/home_screen.dart
-	modified:   lib/main.dart
-	modified:   lib/models/study_session_result.dart
-	modified:   pubspec.lock
-	modified:   pubspec.yaml
+Poprawka została przygotowana do zapisania w commicie `Etap 4: Naprawa przywracania danych po logowaniu` na gałęzi `main` (po commicie bazowym `04c136d`) i obejmuje wyłącznie zweryfikowane pliki źródłowe, testy oraz niniejszy raport.
 
-Untracked files:
-	RAPORT_ETAP4.md
-	android/app/google-services.json
-	firebase.json
-	lib/data/database/
-	lib/features/auth/
-	lib/firebase_options.dart
-	lib/services/auth_service.dart
-	test/auth_test.dart
-	test/database/
-	test/flashcard_store_database_test.dart
-```
-
-Wszystkie wymagania Etapu 4 zostały w pełni zrealizowane, zweryfikowane automatycznymi testami oraz sprawdzone na emulatorze Pixel 8.
+Wszystkie wymagania Etapu 4 zostały w pełni zrealizowane, zweryfikowane automatycznymi testami (`flutter analyze`: 0 problemów, `flutter test`: 67/67 zaliczonych) oraz zaktualizowaną kompilacją APK na emulatorze Pixel 8.

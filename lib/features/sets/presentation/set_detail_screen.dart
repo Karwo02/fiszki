@@ -53,8 +53,8 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
     );
   }
 
-  void _confirmDeleteSet(FlashcardSet set) {
-    showDialog<bool>(
+  Future<void> _confirmDeleteSet(FlashcardSet set) async {
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Usuń zestaw'),
@@ -76,10 +76,13 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
           ),
         ],
       ),
-    ).then((confirmed) {
-      if (confirmed == true && mounted) {
-        final store = FlashcardProvider.of(context);
-        store.deleteSet(set.id);
+    );
+
+    if (confirmed == true && mounted) {
+      final store = FlashcardProvider.of(context);
+      try {
+        await store.deleteSet(set.id);
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Zestaw „${set.name}” został usunięty.'),
@@ -87,12 +90,20 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
           ),
         );
         Navigator.of(context).pop();
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Nie udało się usunąć zestawu: $e'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
       }
-    });
+    }
   }
 
-  void _confirmDeleteCard(Flashcard card) {
-    showDialog<bool>(
+  Future<void> _confirmDeleteCard(Flashcard card) async {
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Usuń fiszkę'),
@@ -111,18 +122,29 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
           ),
         ],
       ),
-    ).then((confirmed) {
-      if (confirmed == true && mounted) {
-        final store = FlashcardProvider.of(context);
-        store.deleteCard(widget.setId, card.id);
+    );
+
+    if (confirmed == true && mounted) {
+      final store = FlashcardProvider.of(context);
+      try {
+        await store.deleteCard(widget.setId, card.id);
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Fiszka została usunięta z zestawu.'),
             behavior: SnackBarBehavior.floating,
           ),
         );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Nie udało się usunąć fiszki: $e'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
       }
-    });
+    }
   }
 
   @override

@@ -31,6 +31,27 @@ class FlashcardStore extends ChangeNotifier {
   String? _currentUserUid;
   bool _isLoading = false;
   String? _error;
+  Future<void>? _loadingFuture;
+
+  /// Lista trwających asynchronicznych operacji zapisu SQLite.
+  final List<Future<void>> _pendingOperations = [];
+
+  void _trackOperation(Future<void> op) {
+    _pendingOperations.add(op);
+    op.whenComplete(() {
+      _pendingOperations.remove(op);
+    });
+  }
+
+  /// Czeka na zakończenie wszystkich bieżących operacji zapisu i ładowania w bazie danych SQLite.
+  Future<void> flush() async {
+    if (_loadingFuture != null) {
+      await _loadingFuture;
+    }
+    if (_pendingOperations.isNotEmpty) {
+      await Future.wait(List<Future<void>>.from(_pendingOperations));
+    }
+  }
 
   /// Wszystkie zestawy fiszek (niemutowalny widok).
   List<FlashcardSet> get sets => List.unmodifiable(_sets);
@@ -96,6 +117,16 @@ class FlashcardStore extends ChangeNotifier {
   /// Jeśli jest to pierwsze logowanie tego konta, zasiewa zestawy demonstracyjne
   /// w SQLite, a flaga `is_initialized` zapobiega ich ponownemu tworzeniu w przyszłości.
   Future<void> loadUserData(String uid, {String? email}) async {
+    // Jeśli już ładujemy dane dokładnie tego samego użytkownika, zwracamy istniejący Future
+    if (_isLoading && _currentUserUid == uid && _loadingFuture != null) {
+      return _loadingFuture!;
+    }
+
+    _loadingFuture = _loadUserDataInternal(uid, email: email);
+    return _loadingFuture!;
+  }
+
+  Future<void> _loadUserDataInternal(String uid, {String? email}) async {
     _isLoading = true;
     _error = null;
     _currentUserUid = uid;
@@ -106,8 +137,9 @@ class FlashcardStore extends ChangeNotifier {
       final isInitialized = await _flashcardRepo.isUserInitialized(uid);
 
       if (!isInitialized) {
-        // Nowe konto – zapisujemy zestawy początkowe w SQLite
-        final defaults = createDefaultSets();
+        // Nowe konto – zapisujemy zestawy początkowe w SQLite z unikalnym prefiksem UID,
+        // aby nie wystąpił konflikt klucza głównego między różnymi kontami na tym samym urządzeniu.
+        final defaults = createDefaultSetsForUser(uid);
         for (final set in defaults) {
           await _flashcardRepo.insertSet(set, uid);
         }
@@ -117,13 +149,22 @@ class FlashcardStore extends ChangeNotifier {
       final loadedSets = await _flashcardRepo.getSetsForUser(uid);
       final lastSession = await _sessionRepo.getLastSessionForUser(uid);
 
+      // Zabezpieczenie przed wyścigiem: upewniamy się, że użytkownik nie zmienił się w trakcie asynchronicznego odczytu
+      if (_currentUserUid != uid) {
+        return;
+      }
+
       _sets = loadedSets;
       _lastSessionResult = lastSession;
       _isLoading = false;
       _error = null;
     } catch (e) {
-      _error = 'Błąd podczas ładowania danych: $e';
-      _isLoading = false;
+      if (_currentUserUid == uid) {
+        _error = 'Błąd podczas ładowania danych: $e';
+        _isLoading = false;
+      }
+    } finally {
+      _loadingFuture = null;
     }
 
     notifyListeners();
@@ -135,6 +176,7 @@ class FlashcardStore extends ChangeNotifier {
     _lastSessionResult = null;
     _currentUserUid = null;
     _isLoading = false;
+    _loadingFuture = null;
     _error = null;
     notifyListeners();
   }
@@ -147,8 +189,11 @@ class FlashcardStore extends ChangeNotifier {
     notifyListeners();
 
     if (_currentUserUid != null) {
+      final uid = _currentUserUid!;
+      final op = _flashcardRepo.insertSet(set, uid);
+      _trackOperation(op);
       try {
-        await _flashcardRepo.insertSet(set, _currentUserUid!);
+        await op;
         _error = null;
       } catch (e) {
         _error = 'Błąd zapisu zestawu: $e';
@@ -167,8 +212,11 @@ class FlashcardStore extends ChangeNotifier {
     }
 
     if (_currentUserUid != null) {
+      final uid = _currentUserUid!;
+      final op = _flashcardRepo.updateSet(updatedSet, ownerUid: uid);
+      _trackOperation(op);
       try {
-        await _flashcardRepo.updateSet(updatedSet);
+        await op;
         _error = null;
       } catch (e) {
         _error = 'Błąd aktualizacji zestawu: $e';
@@ -187,8 +235,11 @@ class FlashcardStore extends ChangeNotifier {
     notifyListeners();
 
     if (_currentUserUid != null) {
+      final uid = _currentUserUid!;
+      final op = _flashcardRepo.deleteSet(setId, ownerUid: uid);
+      _trackOperation(op);
       try {
-        await _flashcardRepo.deleteSet(setId);
+        await op;
         _error = null;
       } catch (e) {
         _error = 'Błąd usuwania zestawu: $e';
@@ -209,8 +260,11 @@ class FlashcardStore extends ChangeNotifier {
     }
 
     if (_currentUserUid != null) {
+      final uid = _currentUserUid!;
+      final op = _flashcardRepo.insertCard(setId, card, ownerUid: uid);
+      _trackOperation(op);
       try {
-        await _flashcardRepo.insertCard(setId, card);
+        await op;
         _error = null;
       } catch (e) {
         _error = 'Błąd dodawania fiszki: $e';
@@ -232,8 +286,11 @@ class FlashcardStore extends ChangeNotifier {
     }
 
     if (_currentUserUid != null) {
+      final uid = _currentUserUid!;
+      final op = _flashcardRepo.updateCard(updatedCard, ownerUid: uid);
+      _trackOperation(op);
       try {
-        await _flashcardRepo.updateCard(updatedCard);
+        await op;
         _error = null;
       } catch (e) {
         _error = 'Błąd aktualizacji fiszki: $e';
@@ -252,8 +309,11 @@ class FlashcardStore extends ChangeNotifier {
     }
 
     if (_currentUserUid != null) {
+      final uid = _currentUserUid!;
+      final op = _flashcardRepo.deleteCard(cardId, ownerUid: uid);
+      _trackOperation(op);
       try {
-        await _flashcardRepo.deleteCard(cardId);
+        await op;
         _error = null;
       } catch (e) {
         _error = 'Błąd usuwania fiszki: $e';
@@ -272,8 +332,15 @@ class FlashcardStore extends ChangeNotifier {
       notifyListeners();
 
       if (_currentUserUid != null) {
+        final uid = _currentUserUid!;
+        final op = _flashcardRepo.updateCardMastery(
+          cardId,
+          card.isMastered,
+          ownerUid: uid,
+        );
+        _trackOperation(op);
         try {
-          await _flashcardRepo.updateCardMastery(cardId, card.isMastered);
+          await op;
           _error = null;
         } catch (e) {
           _error = 'Błąd zmiany statusu fiszki: $e';
@@ -304,13 +371,22 @@ class FlashcardStore extends ChangeNotifier {
     notifyListeners();
 
     if (_currentUserUid != null) {
-      try {
-        await _sessionRepo.insertSession(result, _currentUserUid!);
-        await _flashcardRepo.updateCardsMastery(cardMasteryUpdates);
+      final uid = _currentUserUid!;
+      final op = () async {
+        await _sessionRepo.insertSession(result, uid);
+        await _flashcardRepo.updateCardsMastery(
+          cardMasteryUpdates,
+          ownerUid: uid,
+        );
         await _flashcardRepo.updateSetLastStudied(
           result.setId,
           result.completedAt,
+          ownerUid: uid,
         );
+      }();
+      _trackOperation(op);
+      try {
+        await op;
         _error = null;
       } catch (e) {
         _error = 'Błąd zapisu wyniku sesji: $e';
@@ -320,6 +396,21 @@ class FlashcardStore extends ChangeNotifier {
   }
 
   // ── Domyślne dane demonstracyjne ───────────────────────────────────────
+
+  /// Tworzy zestawy demonstracyjne z unikalnymi identyfikatorami dla konta [uid].
+  static List<FlashcardSet> createDefaultSetsForUser(String uid) {
+    final prefix = '${uid}_';
+    return createDefaultSets()
+        .map(
+          (set) => set.copyWith(
+            id: '$prefix${set.id}',
+            cards: set.cards
+                .map((card) => card.copyWith(id: '$prefix${card.id}'))
+                .toList(),
+          ),
+        )
+        .toList();
+  }
 
   static List<FlashcardSet> createDefaultSets() {
     return [

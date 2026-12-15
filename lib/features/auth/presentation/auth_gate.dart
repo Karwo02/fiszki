@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../data/flashcard_provider.dart';
@@ -23,8 +25,9 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   late final AuthService _authService;
+  StreamSubscription<FlashLearnUser?>? _authSub;
   FlashLearnUser? _currentUser;
-  bool _isLoading = true;
+  bool _isAuthChecking = true;
   String? _loadedUid;
 
   @override
@@ -34,49 +37,55 @@ class _AuthGateState extends State<AuthGate> {
 
     if (widget.initialUser != null) {
       _currentUser = widget.initialUser;
-      _isLoading = false;
+      _isAuthChecking = false;
     } else {
-      _checkInitialAuth();
+      _initAuth();
     }
   }
 
-  void _checkInitialAuth() {
-    // Sprawdzamy bieżącego użytkownika lub nasłuchujemy zmian strumienia
+  void _initAuth() {
     final current = _authService.currentFlashLearnUser;
     if (current != null) {
-      setState(() {
-        _currentUser = current;
-        _isLoading = false;
-      });
-    } else {
-      // Jeśli brak bieżącego użytkownika, czekamy chwilę na pierwszy event strumienia
+      _currentUser = current;
+      _isAuthChecking = false;
+    }
+
+    _authSub = _authService.authStateChanges.listen((user) {
+      if (mounted) {
+        setState(() {
+          _currentUser = user;
+          _isAuthChecking = false;
+          if (user == null) {
+            _loadedUid = null;
+          }
+        });
+      }
+    });
+
+    if (current == null) {
       _authService.authStateChanges.first.timeout(
-        const Duration(milliseconds: 600),
+        const Duration(milliseconds: 500),
         onTimeout: () => null,
       ).then((user) {
-        if (mounted) {
+        if (mounted && _isAuthChecking) {
           setState(() {
             _currentUser = user;
-            _isLoading = false;
+            _isAuthChecking = false;
           });
         }
       });
     }
+  }
 
-    // Ciągłe nasłuchiwanie zmian stanu sesji (logowanie / wylogowanie)
-    _authService.authStateChanges.listen((user) {
-      if (mounted) {
-        setState(() {
-          _currentUser = user;
-          _isLoading = false;
-        });
-      }
-    });
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
+    if (_isAuthChecking) {
       return Scaffold(
         body: Center(
           child: Column(
@@ -112,6 +121,7 @@ class _AuthGateState extends State<AuthGate> {
 
     final user = _currentUser;
     if (user == null) {
+      _loadedUid = null;
       return LoginScreen(
         authService: _authService,
         onLoginSuccess: () {
@@ -127,11 +137,14 @@ class _AuthGateState extends State<AuthGate> {
 
     // Użytkownik jest zalogowany – ładujemy jego dane z bazy SQLite
     final store = FlashcardProvider.of(context);
-    if (_loadedUid != user.uid) {
+    final needsLoad = _loadedUid != user.uid || store.currentUserUid != user.uid;
+
+    if (needsLoad) {
       _loadedUid = user.uid;
-      // Wywołanie asynchroniczne załadowania danych konkretnego użytkownika
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        store.loadUserData(user.uid, email: user.email);
+        if (mounted) {
+          store.loadUserData(user.uid, email: user.email);
+        }
       });
     }
 

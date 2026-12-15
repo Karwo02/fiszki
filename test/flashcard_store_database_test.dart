@@ -14,6 +14,7 @@ void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    AppDatabase.setDatabaseNameForTesting('test_flashcard_store.db');
   });
 
   tearDown(() async {
@@ -186,6 +187,8 @@ void main() {
 
       // User B loguje się
       await store.loadUserData(userB, email: 'beta@test.pl');
+      expect(store.error, isNull);
+      expect(store.totalSets, equals(5));
       // User B nie może widzieć zestawu Alpha!
       expect(store.getSetById('alpha_unique_set'), isNull);
 
@@ -195,6 +198,106 @@ void main() {
       // User A znów widzi swój zestaw
       expect(store.getSetById('alpha_unique_set'), isNotNull);
       expect(store.getSetById('alpha_unique_set')!.name, equals('Zestaw Alpha'));
+    });
+
+    test('Utworzenie zestawu, fiszek, wylogowanie i ponowne zalogowanie na to samo UID przywraca wszystkie dane i stany opanowania', () async {
+      const uid = 'user_relog_persistence';
+
+      // 1. Logowanie na konto
+      await store.loadUserData(uid, email: 'relog@test.pl');
+      final baseSetsCount = store.totalSets;
+
+      // 2. Utworzenie nowego zestawu z 2 fiszkami
+      final customSet = FlashcardSet(
+        id: 'set_relog_test',
+        name: 'Test SQLite Relog',
+        description: 'Zestaw do testu ponownego logowania',
+        color: const Color(0xFF10B981),
+        icon: Icons.lightbulb_rounded,
+        cards: [
+          Flashcard(
+            id: 'c_house',
+            question: 'house',
+            answer: 'dom',
+            isMastered: true,
+          ),
+          Flashcard(
+            id: 'c_tree',
+            question: 'tree',
+            answer: 'drzewo',
+            isMastered: false,
+          ),
+        ],
+      );
+
+      await store.addSet(customSet);
+      expect(store.totalSets, equals(baseSetsCount + 1));
+      expect(store.getSetById('set_relog_test'), isNotNull);
+      expect(store.getSetById('set_relog_test')!.cards.length, equals(2));
+
+      // 3. Wylogowanie użytkownika (wyczyszczenie stanu w pamięci RAM)
+      await store.flush();
+      store.clearUserData();
+
+      expect(store.sets, isEmpty);
+      expect(store.totalSets, equals(0));
+      expect(store.currentUserUid, isNull);
+
+      // 4. Ponowne zalogowanie na to samo UID
+      await store.loadUserData(uid, email: 'relog@test.pl');
+
+      // 5. Wszystkie dane i stany opanowania są nienaruszone
+      expect(store.currentUserUid, equals(uid));
+      expect(store.totalSets, equals(baseSetsCount + 1));
+
+      final restoredSet = store.getSetById('set_relog_test');
+      expect(restoredSet, isNotNull);
+      expect(restoredSet!.name, equals('Test SQLite Relog'));
+      expect(restoredSet.cards.length, equals(2));
+
+      final houseCard = restoredSet.cards.firstWhere((c) => c.id == 'c_house');
+      final treeCard = restoredSet.cards.firstWhere((c) => c.id == 'c_tree');
+
+      expect(houseCard.question, equals('house'));
+      expect(houseCard.answer, equals('dom'));
+      expect(houseCard.isMastered, isTrue);
+
+      expect(treeCard.question, equals('tree'));
+      expect(treeCard.answer, equals('drzewo'));
+      expect(treeCard.isMastered, isFalse);
+    });
+
+    test('Szybkie wylogowanie i ponowne zalogowanie przy trwających asynchronicznych operacjach nie gubi danych', () async {
+      const uid = 'user_fast_relog';
+
+      await store.loadUserData(uid);
+
+      final fastSet = FlashcardSet(
+        id: 'fast_async_set',
+        name: 'Szybki asynchroniczny zestaw',
+        description: 'Test kolejkowania',
+        color: const Color(0xFFF59E0B),
+        icon: Icons.code_rounded,
+        cards: [
+          Flashcard(id: 'c_fast_1', question: 'Async Q', answer: 'Async A'),
+        ],
+      );
+
+      // Dodajemy zestaw bez natychmiastowego oczekiwania na zakończenie
+      final addFuture = store.addSet(fastSet);
+
+      // Symulujemy natychmiastowe wylogowanie: flush() oczekuje na zapis przed clearUserData
+      await store.flush();
+      await addFuture;
+
+      store.clearUserData();
+      expect(store.sets, isEmpty);
+
+      // Ponowne zalogowanie
+      await store.loadUserData(uid);
+
+      expect(store.getSetById('fast_async_set'), isNotNull);
+      expect(store.getSetById('fast_async_set')!.cards.first.question, equals('Async Q'));
     });
   });
 }

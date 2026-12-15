@@ -13,6 +13,7 @@ void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    AppDatabase.setDatabaseNameForTesting('test_app_database.db');
   });
 
   tearDown(() async {

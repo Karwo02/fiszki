@@ -71,7 +71,7 @@ class _SetFormScreenState extends State<SetFormScreen> {
     super.dispose();
   }
 
-  void _saveSet() {
+  Future<void> _saveSet() async {
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -80,44 +80,56 @@ class _SetFormScreenState extends State<SetFormScreen> {
     final name = _nameController.text.trim();
     final description = _descriptionController.text.trim();
 
-    if (_isEditing) {
-      final updated = widget.setToEdit!.copyWith(
-        name: name,
-        description: description,
-        category: _selectedCategory,
-        color: _selectedColor,
-        icon: _selectedIcon,
-      );
-      store.updateSet(updated);
+    try {
+      if (_isEditing) {
+        final updated = widget.setToEdit!.copyWith(
+          name: name,
+          description: description,
+          category: _selectedCategory,
+          color: _selectedColor,
+          icon: _selectedIcon,
+        );
+        await store.updateSet(updated);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Zestaw „$name” został zaktualizowany.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } else {
+        final newSet = FlashcardSet(
+          id: DateTime.now().millisecondsSinceEpoch.toString(),
+          name: name,
+          description: description.isEmpty ? 'Brak opisu zestawu.' : description,
+          category: _selectedCategory,
+          color: _selectedColor,
+          icon: _selectedIcon,
+        );
+        await store.addSet(newSet);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Zestaw „$name” został pomyślnie utworzony.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Zestaw „$name” został zaktualizowany.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    } else {
-      final newSet = FlashcardSet(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
-        name: name,
-        description: description.isEmpty ? 'Brak opisu zestawu.' : description,
-        category: _selectedCategory,
-        color: _selectedColor,
-        icon: _selectedIcon,
-      );
-      store.addSet(newSet);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Zestaw „$name” został pomyślnie utworzony.'),
+          content: Text('Nie udało się zapisać zestawu: $e'),
           behavior: SnackBarBehavior.floating,
         ),
       );
     }
-
-    Navigator.of(context).pop();
   }
 
-  void _confirmDelete() {
-    showDialog<bool>(
+  Future<void> _confirmDelete() async {
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Usuń zestaw'),
@@ -139,10 +151,13 @@ class _SetFormScreenState extends State<SetFormScreen> {
           ),
         ],
       ),
-    ).then((confirmed) {
-      if (confirmed == true && mounted) {
-        final store = FlashcardProvider.of(context);
-        store.deleteSet(widget.setToEdit!.id);
+    );
+
+    if (confirmed == true && mounted) {
+      final store = FlashcardProvider.of(context);
+      try {
+        await store.deleteSet(widget.setToEdit!.id);
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Zestaw „${widget.setToEdit!.name}” został usunięty.'),
@@ -150,8 +165,16 @@ class _SetFormScreenState extends State<SetFormScreen> {
           ),
         );
         Navigator.of(context).pop(); // Zamknij formularz edycji
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Nie udało się usunąć zestawu: $e'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
       }
-    });
+    }
   }
 
   @override
